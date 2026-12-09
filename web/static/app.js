@@ -1933,8 +1933,21 @@ async function renderRouting() {
 /* ================= Управление ================= */
 
 async function renderAdmin() {
+  let ipv6 = { supported: false, enabled: false };
+  try {
+    ipv6 = await api("/api/ipv6");
+  } catch (e) { /* покажем как недоступное */ }
+
   $("#view").innerHTML = `
     <div id="job-slot"></div>
+
+    <div class="panel panel-narrow">
+      ${switchRow("ipv6-toggle", "IPv6",
+        "Отключает IPv6 на всех интерфейсах (net.ipv6.conf.all.disable_ipv6). Значение сохраняется в /etc/sysctl.d и восстанавливается при загрузке.",
+        ipv6.enabled)}
+      ${ipv6.supported ? "" : '<div class="alert alert-warn mt-16">IPv6 не поддерживается ядром этой системы</div>'}
+    </div>
+
     <div class="panel panel-narrow">
       <div class="panel-head"><div><h2>Пароль администратора</h2><p>Учётная запись ${esc(state.user)}</p></div></div>
       <form id="pw-form">
@@ -1961,6 +1974,20 @@ async function renderAdmin() {
         </table>
       </div>
     </div>`;
+
+  const ipv6Toggle = $("#ipv6-toggle");
+  if (ipv6Toggle) {
+    if (!ipv6.supported) ipv6Toggle.disabled = true;
+    ipv6Toggle.addEventListener("change", async (e) => {
+      try {
+        await api("/api/ipv6", { method: "PUT", body: { enabled: e.target.checked } });
+        toast(e.target.checked ? "IPv6 включён" : "IPv6 отключён");
+      } catch (err) {
+        e.target.checked = !e.target.checked;
+        toast(err.message, "err");
+      }
+    });
+  }
 
   $("#pw-form").addEventListener("submit", async (e) => {
     e.preventDefault();

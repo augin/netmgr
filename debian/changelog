@@ -1,3 +1,12 @@
+netmgr (1.0.11-1) unstable; urgency=medium
+
+  * На вкладке «Управление» добавлен тумблер отключения IPv6:
+    net.ipv6.conf.all/default.disable_ipv6, значение сохраняется в
+    /etc/sysctl.d и восстанавливается при загрузке. Остальные параметры
+    sysctl-файла при этом сохраняются.
+
+ -- augin <augin@users.noreply.github.com>  Wed, 09 Dec 2026 22:05:00 +0300
+
 netmgr (1.0.10-1) unstable; urgency=medium
 
   * Графики и данные по интерфейсам на «Мониторинге», как в карточках

@@ -148,6 +148,45 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleIPv6Get возвращает состояние IPv6.
+func (s *Server) handleIPv6Get(w http.ResponseWriter, r *http.Request) {
+	supported := sysctlx.IPv6Supported()
+	enabled := false
+	if supported {
+		var err error
+		if enabled, err = sysctlx.IPv6Enabled(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":   enabled,
+		"supported": supported,
+	})
+}
+
+// handleIPv6Set включает или отключает IPv6 на всех интерфейсах.
+func (s *Server) handleIPv6Set(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !sysctlx.IPv6Supported() {
+		writeError(w, http.StatusInternalServerError, "IPv6 не поддерживается ядром")
+		return
+	}
+	if err := sysctlx.SetIPv6(req.Enabled, s.cfg.SysctlFile); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "ipv6.set",
+		fmt.Sprintf("enabled=%v", req.Enabled))
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": req.Enabled})
+}
+
 // handleTraffic возвращает счётчики трафика интерфейсов и системные метрики
 // для графиков на странице «Мониторинг» (опрашивается периодически).
 func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {

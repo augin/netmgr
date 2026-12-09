@@ -4,6 +4,7 @@ package sysctlx
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -33,13 +34,95 @@ func SetForwarding(enabled bool, persistFile string) error {
 	if persistFile == "" {
 		return nil
 	}
-	content := fmt.Sprintf("# Управляется netmgr — не редактируйте вручную\nnet.ipv4.ip_forward = %s\n", value)
-	tmp := persistFile + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
-		return fmt.Errorf("запись %s: %w", persistFile, err)
+	return upsertSysctl(persistFile, map[string]string{"net.ipv4.ip_forward": value})
+}
+
+const (
+	ipv6DisableAll     = "/proc/sys/net/ipv6/conf/all/disable_ipv6"
+	ipv6DisableDefault = "/proc/sys/net/ipv6/conf/default/disable_ipv6"
+)
+
+// IPv6Supported проверяет, поддерживается ли IPv6 ядром.
+func IPv6Supported() bool {
+	_, err := os.Stat("/proc/sys/net/ipv6")
+	return err == nil
+}
+
+// IPv6Enabled возвращает состояние IPv6 (true — включён).
+func IPv6Enabled() (bool, error) {
+	data, err := os.ReadFile(ipv6DisableAll)
+	if err != nil {
+		return false, fmt.Errorf("чтение %s: %w", ipv6DisableAll, err)
 	}
-	if err := os.Rename(tmp, persistFile); err != nil {
-		return fmt.Errorf("сохранение %s: %w", persistFile, err)
+	return strings.TrimSpace(string(data)) == "0", nil
+}
+
+// SetIPv6 включает или отключает IPv6 на всех интерфейсах и сохраняет
+// значение в sysctl-файле.
+func SetIPv6(enabled bool, persistFile string) error {
+	value := "1" // disable_ipv6
+	if enabled {
+		value = "0"
+	}
+	for _, path := range []string{ipv6DisableAll, ipv6DisableDefault} {
+		if err := os.WriteFile(path, []byte(value+"\n"), 0644); err != nil {
+			return fmt.Errorf("изменение %s: %w", path, err)
+		}
+	}
+	if persistFile == "" {
+		return nil
+	}
+	return upsertSysctl(persistFile, map[string]string{
+		"net.ipv6.conf.all.disable_ipv6":     value,
+		"net.ipv6.conf.default.disable_ipv6": value,
+	})
+}
+
+// upsertSysctl сохраняет пары «ключ = значение» в sysctl-файле,
+// не трогая посторонние строки и комментарии.
+func upsertSysctl(path string, entries map[string]string) error {
+	existing := ""
+	if data, err := os.ReadFile(path); err == nil {
+		existing = string(data)
+	}
+
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(existing, "\n") {
+		trimmed := strings.TrimSpace(line)
+		key := ""
+		if idx := strings.IndexAny(trimmed, "= "); idx > 0 {
+			key = strings.TrimSpace(trimmed[:idx])
+		}
+		if value, ok := entries[key]; ok {
+			out = append(out, fmt.Sprintf("%s = %s", key, value))
+			seen[key] = true
+			continue
+		}
+		out = append(out, line)
+	}
+	// Недостающие ключи добавляем в конец в определённом порядке.
+	keys := make([]string, 0, len(entries))
+	for key := range entries {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if !seen[key] {
+			out = append(out, fmt.Sprintf("%s = %s", key, entries[key]))
+		}
+	}
+
+	content := strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
+	if !strings.Contains(content, "netmgr") {
+		content = "# Управляется netmgr — не редактируйте вручную\n" + content
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
+		return fmt.Errorf("запись %s: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("сохранение %s: %w", path, err)
 	}
 	return nil
 }
