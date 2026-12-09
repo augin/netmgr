@@ -370,6 +370,7 @@ func oneLine(s string) string {
 	return s
 }
 
+// newJobID создаёт идентификатор задачи применения сетевых настроек.
 func newJobID() string {
-	return fmt.Sprintf("%d", time.Now().UnixNano())
+	return fmt.Sprintf("net-%d", time.Now().UnixNano())
 }

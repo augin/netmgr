@@ -120,7 +120,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"nat_interfaces":  state.NATInterfaces,
 		"port_forwards":   len(state.PortForwards),
 		"forwards_active": countActive(state.PortForwards),
-		"pending_jobs":    s.applier.Jobs(),
+		"pending_jobs":    s.jobViews(),
 		"version":         Version,
 	})
 }
@@ -174,7 +174,7 @@ func (s *Server) handleInterfaces(w http.ResponseWriter, r *http.Request) {
 		"orphan_configs": orphans,
 		"file":           string(file.Render()),
 		"file_path":      s.cfg.InterfacesFile,
-		"pending_jobs":   s.applier.Jobs(),
+		"pending_jobs":   s.jobViews(),
 	})
 }
 
@@ -258,16 +258,27 @@ func (s *Server) handleInterfaceApply(w http.ResponseWriter, r *http.Request) {
 			"error":          err.Error(),
 			"output":         result.Output,
 			"reverted":       result.Reverted,
-			"job":            result.Job,
+			"job":            ifaceJobView(result.Job),
 			"revert_seconds": s.cfg.RevertSeconds,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"job":            result.Job,
+		"job":            ifaceJobView(result.Job),
 		"output":         result.Output,
 		"revert_seconds": result.RevertSec,
 	})
+}
+
+// ifaceJobView приводит задачу применения сетевых настроек к общему виду.
+func ifaceJobView(j *netif.Job) *jobView {
+	if j == nil {
+		return nil
+	}
+	return &jobView{
+		ID: j.ID, Kind: "interface", Target: j.Iface,
+		CreatedAt: j.CreatedAt, ExpiresAt: j.ExpiresAt, Status: j.Status,
+	}
 }
 
 func oneLineSummary(res *netif.ApplyResult) string {
@@ -281,22 +292,50 @@ func oneLineSummary(res *netif.ApplyResult) string {
 }
 
 func (s *Server) handleJobConfirm(w http.ResponseWriter, r *http.Request) {
-	job, err := s.applier.Confirm(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	id := r.PathValue("id")
+	var job jobView
+	if strings.HasPrefix(id, "fw-") {
+		j, err := s.guard.Confirm(id)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		job = jobView{ID: j.ID, Kind: "firewall", Target: j.Name,
+			CreatedAt: j.CreatedAt, ExpiresAt: j.ExpiresAt, Status: j.Status}
+	} else {
+		j, err := s.applier.Confirm(id)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		job = jobView{ID: j.ID, Kind: "interface", Target: j.Iface,
+			CreatedAt: j.CreatedAt, ExpiresAt: j.ExpiresAt, Status: j.Status}
 	}
-	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "interfaces.confirm", job.Iface)
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "jobs.confirm", job.Target)
 	writeJSON(w, http.StatusOK, job)
 }
 
 func (s *Server) handleJobRevert(w http.ResponseWriter, r *http.Request) {
-	job, err := s.applier.Revert(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	id := r.PathValue("id")
+	var job jobView
+	if strings.HasPrefix(id, "fw-") {
+		j, err := s.guard.Revert(id)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		job = jobView{ID: j.ID, Kind: "firewall", Target: j.Name,
+			CreatedAt: j.CreatedAt, ExpiresAt: j.ExpiresAt, Status: j.Status}
+	} else {
+		j, err := s.applier.Revert(id)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		job = jobView{ID: j.ID, Kind: "interface", Target: j.Iface,
+			CreatedAt: j.CreatedAt, ExpiresAt: j.ExpiresAt, Status: j.Status}
 	}
-	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "interfaces.revert", job.Iface)
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "jobs.revert", job.Target)
 	writeJSON(w, http.StatusOK, job)
 }
 
@@ -317,6 +356,92 @@ func (s *Server) handleFirewall(w http.ResponseWriter, r *http.Request) {
 		"rendered_rules": firewall.RenderState(&state),
 		"sysctl_file":    s.cfg.SysctlFile,
 		"table":          "inet netmgr",
+	})
+}
+
+// baseFilterRules — описание базовых правил, которые всегда присутствуют
+// в цепочках (показываются в интерфейсе как справочная информация).
+var baseFilterRules = []map[string]string{
+	{
+		"title":  "Состояние соединений",
+		"detail": "ct state established,related accept — пропускаются ответы на уже разрешённые соединения; ct state invalid drop — некорректные пакеты отбрасываются",
+	},
+	{
+		"title":  "Локальный интерфейс",
+		"detail": "iifname \"lo\" accept и oifname \"lo\" accept — трафик между процессами самого сервера",
+	},
+	{
+		"title":  "DHCP-клиент",
+		"detail": "udp sport 67 dport 68 accept — получение адреса по DHCP не блокируется даже при политике drop",
+	},
+	{
+		"title":  "ICMPv6 (обязательные для IPv6)",
+		"detail": "nd-router-solicit/advert, nd-neighbor-solicit/advert, nd-redirect, packet-too-big, time-exceeded, param-problem — без них IPv6 перестаёт работать",
+	},
+	{
+		"title":  "Проброшенные порты",
+		"detail": "правила проброса портов добавляют ct status dnat … accept до ваших правил — транзит к проброшенным хостам не блокируется вашими правилами forward",
+	},
+}
+
+func (s *Server) handleFilterGet(w http.ResponseWriter, r *http.Request) {
+	state := s.currentState()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"filter":         state.Filter,
+		"base_rules":     baseFilterRules,
+		"rendered_rules": firewall.RenderState(&state),
+		"revert_seconds": s.cfg.RevertSeconds,
+	})
+}
+
+func (s *Server) handleFilterPut(w http.ResponseWriter, r *http.Request) {
+	var filter firewall.FilterState
+	if err := decodeJSON(r, &filter); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Новым правилам выдаём идентификаторы.
+	for i := range filter.Rules {
+		if filter.Rules[i].ID == "" {
+			filter.Rules[i].ID = firewall.NewFilterRuleID()
+		}
+	}
+	if err := filter.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	prev := s.currentState()
+	next := prev
+	next.Filter = filter
+
+	if _, err := s.fw.Apply(&next); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := firewall.SaveState(s.cfg.StateFile, &next); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.mu.Lock()
+	*s.state = next
+	s.mu.Unlock()
+
+	// Защита от блокировки доступа: если правила не подтвердить,
+	// они будут автоматически отменены.
+	job := s.guard.Arm("правила межсетевого экрана", &prev)
+
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "firewall.filter.apply",
+		fmt.Sprintf("правил: %d; политики input=%s forward=%s output=%s",
+			len(filter.Rules), filter.InputPolicy, filter.ForwardPolicy, filter.OutputPolicy))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job": jobView{
+			ID: job.ID, Kind: "firewall", Target: job.Name,
+			CreatedAt: job.CreatedAt, ExpiresAt: job.ExpiresAt, Status: job.Status,
+		},
+		"revert_seconds": s.cfg.RevertSeconds,
+		"filter":         next.Filter,
 	})
 }
 

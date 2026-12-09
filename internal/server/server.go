@@ -34,11 +34,22 @@ type Server struct {
 	live     *netif.Live
 	applier  *netif.Applier
 	fw       *firewall.Engine
+	guard    *firewall.Guard
 	audit    *audit.Logger
 	started  time.Time
 
 	mu    sync.Mutex
 	state *firewall.State
+}
+
+// jobView — единое представление задачи применения настроек для API.
+type jobView struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`   // interface | firewall
+	Target    string    `json:"target"` // имя интерфейса или описание набора правил
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Status    string    `json:"status"` // pending | confirmed | reverted
 }
 
 // Version — версия приложения (устанавливается из main).
@@ -69,7 +80,54 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 	s.applier.OnChange = func(action, detail string) {
 		s.audit.Log("system", "-", action, detail)
 	}
+	s.guard = &firewall.Guard{
+		RevertSeconds: cfg.RevertSeconds,
+		Apply: func(st *firewall.State) (string, error) {
+			out, err := s.fw.Apply(st)
+			if err != nil {
+				return out, err
+			}
+			if err := firewall.SaveState(s.cfg.StateFile, st); err != nil {
+				return out, err
+			}
+			s.mu.Lock()
+			*s.state = *st
+			s.mu.Unlock()
+			return out, nil
+		},
+		OnChange: func(action, detail string) {
+			s.audit.Log("system", "-", action, detail)
+		},
+	}
 	return s
+}
+
+// jobViews возвращает все задачи применения (интерфейсы и файрвол).
+func (s *Server) jobViews() []jobView {
+	out := []jobView{}
+	for _, j := range s.applier.Jobs() {
+		out = append(out, jobView{
+			ID: j.ID, Kind: "interface", Target: j.Iface,
+			CreatedAt: j.CreatedAt, ExpiresAt: j.ExpiresAt, Status: j.Status,
+		})
+	}
+	for _, j := range s.guard.Jobs() {
+		out = append(out, jobView{
+			ID: j.ID, Kind: "firewall", Target: j.Name,
+			CreatedAt: j.CreatedAt, ExpiresAt: j.ExpiresAt, Status: j.Status,
+		})
+	}
+	return out
+}
+
+// findJob возвращает задачу по идентификатору независимо от её типа.
+func (s *Server) findJob(id string) (jobView, bool) {
+	for _, j := range s.jobViews() {
+		if j.ID == id {
+			return j, true
+		}
+	}
+	return jobView{}, false
 }
 
 // Run запускает HTTP- и HTTPS-слушатели и дожидается сигнала завершения.
@@ -172,6 +230,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/jobs/{id}/confirm", authed(s.handleJobConfirm))
 	mux.Handle("POST /api/jobs/{id}/revert", authed(s.handleJobRevert))
 	mux.Handle("GET /api/firewall", authed(s.handleFirewall))
+	mux.Handle("GET /api/firewall/filter", authed(s.handleFilterGet))
+	mux.Handle("PUT /api/firewall/filter", authed(s.handleFilterPut))
 	mux.Handle("PUT /api/firewall/forwarding", authed(s.handleForwarding))
 	mux.Handle("PUT /api/firewall/nat", authed(s.handleNAT))
 	mux.Handle("GET /api/portforwards", authed(s.handlePortForwards))

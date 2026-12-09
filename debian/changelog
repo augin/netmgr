@@ -1,3 +1,14 @@
+netmgr (1.0.1-1) unstable; urgency=medium
+
+  * Вкладка «Межсетевой экран»: политики input/forward/output и правила
+    фильтрации (протокол, адреса, порты, интерфейс) через nftables.
+  * Защита от блокировки доступа: применённые правила автоматически
+    отменяются, если администратор не подтвердил их работу.
+  * Базовые правила: состояние соединений, loopback, DHCP-клиент,
+    обязательный ICMPv6.
+
+ -- augin <augin@users.noreply.github.com>  Wed, 09 Dec 2026 15:30:00 +0300
+
 netmgr (1.0.0-1) unstable; urgency=medium
 
   * Initial release.

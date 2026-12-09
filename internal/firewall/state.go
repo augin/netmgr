@@ -30,6 +30,7 @@ type State struct {
 	NATEnabled    bool          `json:"nat_enabled"`
 	NATInterfaces []string      `json:"nat_interfaces"`
 	PortForwards  []PortForward `json:"port_forwards"`
+	Filter        FilterState   `json:"filter"`
 }
 
 var ifNameRe = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)
@@ -47,6 +48,7 @@ func LoadState(path string) (*State, error) {
 	if err := json.Unmarshal(data, st); err != nil {
 		return nil, fmt.Errorf("разбор состояния %s: %w", path, err)
 	}
+	st.Filter.normalize()
 	return st, nil
 }
 

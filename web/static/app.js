@@ -550,13 +550,14 @@ function afterApply(res) {
   if (res && res.job) {
     state.activeJob = {
       id: res.job.id,
-      iface: res.job.iface,
+      kind: res.job.kind || "interface",
+      target: res.job.target || res.job.iface || "",
       expiresAt: res.job.expires_at,
       seconds: res.revert_seconds,
     };
-    toast("Настройки применены. Подтвердите работу, иначе они будут откачены");
+    toast("Настройки применены. Подтвердите работу, иначе они будут отменены");
   } else if (res && res.output) {
-    toast("Применение завершилось с ошибкой, выполнена откат", "err");
+    toast("Применение завершилось с ошибкой, выполнен откат", "err");
   }
 }
 
@@ -568,21 +569,26 @@ function mountJobNotice(pendingJobs) {
     if (job) {
       state.activeJob = {
         id: job.id,
-        iface: job.iface,
+        kind: job.kind || "interface",
+        target: job.target || job.iface || "",
         expiresAt: job.expires_at,
       };
     }
   }
   const slot = $("#job-slot");
   if (!slot || !state.activeJob) return;
+  const isFirewall = state.activeJob.kind === "firewall";
+  const title = isFirewall
+    ? "Правила межсетевого экрана применены"
+    : `Интерфейс ${esc(state.activeJob.target)} перезапущен`;
   slot.innerHTML = `
     <div class="notice">
       <div class="grow">
-        <strong>Интерфейс ${esc(state.activeJob.iface)} перезапущен.</strong>
-        <div class="muted">Если сервер недоступен по сети, настройки будут автоматически откачены через <span class="countdown" data-countdown>—</span></div>
+        <strong>${title}.</strong>
+        <div class="muted">Если доступ к серверу станет недоступен, изменения будут автоматически отменены через <span class="countdown" data-countdown>—</span></div>
       </div>
       <button class="btn btn-primary" id="job-confirm" type="button">Настройки работают — подтвердить</button>
-      <button class="btn btn-danger" id="job-revert" type="button">Откатить сейчас</button>
+      <button class="btn btn-danger" id="job-revert" type="button">Вернуть прежние</button>
     </div>`;
   updateCountdown();
 
@@ -844,6 +850,325 @@ function openPfModal(pf, names) {
   ]);
 }
 
+/* ---------------- межсетевой экран ---------------- */
+
+const DIR_LABELS = {
+  input: "к серверу",
+  forward: "транзит",
+  output: "от сервера",
+};
+
+const ACTION_LABELS = {
+  accept: "разрешить",
+  drop: "отбросить",
+  reject: "отклонить",
+};
+
+async function renderFilter() {
+  const [data, ifacesData] = await Promise.all([
+    api("/api/firewall/filter"),
+    api("/api/interfaces"),
+  ]);
+  const names = ifacesData.interfaces.map((i) => i.name);
+
+  // Рабочая копия: правки вносятся локально и применяются кнопкой «Применить».
+  const work = {
+    input_policy: data.filter.input_policy || "accept",
+    forward_policy: data.filter.forward_policy || "accept",
+    output_policy: data.filter.output_policy || "accept",
+    rules: (data.filter.rules || []).map((r) => Object.assign({}, r)),
+  };
+  state.filterWork = work;
+
+  const rulesRow = (r, idx) => `
+    <tr>
+      <td class="muted">${idx + 1}</td>
+      <td>${esc(r.name)}
+        ${r.enabled ? "" : '<div class="muted" style="font-size:12px">выключено</div>'}</td>
+      <td>${esc(DIR_LABELS[r.direction] || r.direction)}</td>
+      <td><span class="badge ${r.action === "accept" ? "badge-up" : r.action === "drop" ? "badge-err" : "badge-warn"}">${esc(ACTION_LABELS[r.action] || r.action)}</span></td>
+      <td class="mono">${esc(r.protocol || "любой")}</td>
+      <td class="mono">${esc(r.src_address || "везде")}${r.src_port ? ":" + esc(r.src_port) : ""}</td>
+      <td class="mono">${esc(r.dst_address || "везде")}${r.dst_port ? ":" + esc(r.dst_port) : ""}</td>
+      <td class="mono">${esc(r.interface || "любой")}</td>
+      <td>
+        <div class="row">
+          <button class="btn btn-sm" data-fr-up="${idx}" type="button" title="Выше">↑</button>
+          <button class="btn btn-sm" data-fr-down="${idx}" type="button" title="Ниже">↓</button>
+          <button class="btn btn-sm" data-fr-edit="${idx}" type="button">Изменить</button>
+          <button class="btn btn-sm btn-danger" data-fr-del="${idx}" type="button">Удалить</button>
+        </div>
+      </td>
+    </tr>`;
+
+  $("#view").innerHTML = `
+    <h1>Межсетевой экран</h1>
+    <p class="subtitle">Фильтрация пакетов (nftables, таблица inet netmgr): политики по умолчанию и правила</p>
+    <div id="job-slot"></div>
+
+    <div class="alert alert-warn">
+      Правила применяются с защитой от блокировки: если вовремя не подтвердить работу,
+      изменения автоматически отменяются и доступ к серверу восстанавливается.
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Политики по умолчанию</h2>
+          <p>Что делать с пакетами, не подошедшим ни под одно правило. Внимание: политика «отбросить» для «к серверу» закрывает доступ ко всему, что не разрешено явно (панель, SSH).</p>
+        </div>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="pol-input">Входящий трафик (к серверу)</label>
+          <select id="pol-input">
+            <option value="accept" ${work.input_policy === "accept" ? "selected" : ""}>разрешить</option>
+            <option value="drop" ${work.input_policy === "drop" ? "selected" : ""}>отбросить</option>
+          </select>
+          <div class="help">input: запросы к самому серверу (панель, SSH, DNS и т.п.)</div>
+        </div>
+        <div class="field">
+          <label for="pol-forward">Транзитный трафик</label>
+          <select id="pol-forward">
+            <option value="accept" ${work.forward_policy === "accept" ? "selected" : ""}>разрешить</option>
+            <option value="drop" ${work.forward_policy === "drop" ? "selected" : ""}>отбросить</option>
+          </select>
+          <div class="help">forward: пакеты, идущие через сервер между сетями (маршрутизация)</div>
+        </div>
+        <div class="field">
+          <label for="pol-output">Исходящий трафик (от сервера)</label>
+          <select id="pol-output">
+            <option value="accept" ${work.output_policy === "accept" ? "selected" : ""}>разрешить</option>
+            <option value="drop" ${work.output_policy === "drop" ? "selected" : ""}>отбросить</option>
+          </select>
+          <div class="help">output: соединения, инициированные самим сервером</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Правила</h2>
+          <p>Проверяются сверху вниз, первое подошедшее правило решает судьбу пакета</p>
+        </div>
+        <div class="row">
+          <button class="btn" id="filter-reset" type="button">Сбросить правки</button>
+          <button class="btn" id="fr-add" type="button">Добавить правило</button>
+          <button class="btn btn-primary" id="filter-apply" type="button">Применить</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>№</th><th>Имя</th><th>Направление</th><th>Действие</th><th>Протокол</th><th>Источник</th><th>Назначение</th><th>Интерфейс</th><th></th></tr>
+          </thead>
+          <tbody>
+            ${work.rules.length ? work.rules.map(rulesRow).join("") : '<tr><td colspan="9" class="muted">Правил нет — работает только политика по умолчанию</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Базовые правила</h2>
+          <p>Всегда присутствуют в цепочках и не отключаются</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Правило</th><th>Что делает</th></tr></thead>
+          <tbody>
+            ${(data.base_rules || []).map((b) => `<tr><td><strong>${esc(b.title)}</strong></td><td class="muted">${esc(b.detail)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Правила nftables</h2>
+          <p>Как набор выглядит в синтаксисе nftables (текущее применённое состояние)</p>
+        </div>
+      </div>
+      <pre class="code">${esc(data.rendered_rules)}</pre>
+    </div>`;
+
+  mountJobNotice();
+
+  const collect = () => {
+    work.input_policy = $("#pol-input").value;
+    work.forward_policy = $("#pol-forward").value;
+    work.output_policy = $("#pol-output").value;
+    return work;
+  };
+
+  $("#filter-apply").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/firewall/filter", { method: "PUT", body: collect() });
+      afterApply(res);
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  $("#filter-reset").addEventListener("click", () => {
+    toast("Правки сброшены");
+    render();
+  });
+
+  $("#fr-add").addEventListener("click", () => {
+    openRuleModal({ direction: "input", action: "accept", protocol: "tcp", enabled: true }, names, (rule) => {
+      work.rules.push(rule);
+      render();
+    });
+  });
+
+  $$("[data-fr-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-fr-edit"), 10);
+      openRuleModal(work.rules[idx], names, (rule) => {
+        rule.id = work.rules[idx].id;
+        work.rules[idx] = rule;
+        render();
+      });
+    });
+  });
+
+  $$("[data-fr-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-fr-del"), 10);
+      confirmDialog("Удаление правила",
+        `Удалить правило «${work.rules[idx].name}»? Не забудьте применить изменения.`,
+        () => {
+          work.rules.splice(idx, 1);
+          render();
+        });
+    });
+  });
+
+  $$("[data-fr-up]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-fr-up"), 10);
+      if (idx > 0) {
+        const tmp = work.rules[idx - 1];
+        work.rules[idx - 1] = work.rules[idx];
+        work.rules[idx] = tmp;
+        render();
+      }
+    });
+  });
+
+  $$("[data-fr-down]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-fr-down"), 10);
+      if (idx < work.rules.length - 1) {
+        const tmp = work.rules[idx + 1];
+        work.rules[idx + 1] = work.rules[idx];
+        work.rules[idx] = tmp;
+        render();
+      }
+    });
+  });
+}
+
+function openRuleModal(rule, names, onSave) {
+  const isNew = !rule.id;
+  const body = el(`
+    <div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="r-name">Название правила</label>
+          <input id="r-name" value="${esc(rule.name || "")}" placeholder="Разрешить SSH из офиса">
+        </div>
+        <div class="field">
+          <label for="r-direction">Направление</label>
+          <select id="r-direction">
+            <option value="input" ${rule.direction === "input" ? "selected" : ""}>к серверу (input)</option>
+            <option value="forward" ${rule.direction === "forward" ? "selected" : ""}>транзит (forward)</option>
+            <option value="output" ${rule.direction === "output" ? "selected" : ""}>от сервера (output)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="r-action">Действие</label>
+          <select id="r-action">
+            <option value="accept" ${rule.action === "accept" ? "selected" : ""}>разрешить</option>
+            <option value="drop" ${rule.action === "drop" ? "selected" : ""}>отбросить (молча)</option>
+            <option value="reject" ${rule.action === "reject" ? "selected" : ""}>отклонить (с ответом)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="r-proto">Протокол</label>
+          <select id="r-proto">
+            <option value="" ${!rule.protocol ? "selected" : ""}>любой</option>
+            <option value="tcp" ${rule.protocol === "tcp" ? "selected" : ""}>tcp</option>
+            <option value="udp" ${rule.protocol === "udp" ? "selected" : ""}>udp</option>
+            <option value="icmp" ${rule.protocol === "icmp" ? "selected" : ""}>icmp (ping, IPv4)</option>
+            <option value="icmpv6" ${rule.protocol === "icmpv6" ? "selected" : ""}>icmpv6 (IPv6)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="r-src">Адрес источника</label>
+          <input id="r-src" value="${esc(rule.src_address || "")}" placeholder="192.168.1.0/24 — пусто, если любой">
+        </div>
+        <div class="field">
+          <label for="r-dst">Адрес назначения</label>
+          <input id="r-dst" value="${esc(rule.dst_address || "")}" placeholder="— пусто, если любой">
+        </div>
+        <div class="field">
+          <label for="r-sport">Порты источника</label>
+          <input id="r-sport" value="${esc(rule.src_port || "")}" placeholder="1024-65535 или 80,443">
+        </div>
+        <div class="field">
+          <label for="r-dport">Порты назначения</label>
+          <input id="r-dport" value="${esc(rule.dst_port || "")}" placeholder="22 или 80,443,8000-8010">
+        </div>
+        <div class="field">
+          <label for="r-iface">Интерфейс</label>
+          <select id="r-iface">
+            <option value="">любой</option>
+            ${names.map((n) => `<option value="${esc(n)}" ${rule.interface === n ? "selected" : ""}>${esc(n)}</option>`).join("")}
+          </select>
+          <div class="help">Для направления «к серверу» — входящий, для «от сервера» — исходящий</div>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="r-enabled" ${rule.enabled ? "checked" : ""}> Правило включено</label>
+    </div>`);
+
+  openModal(isNew ? "Новое правило" : `Правило «${rule.name}»`, body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Сохранить",
+      primary: true,
+      onClick: (root) => {
+        const payload = {
+          id: rule.id || "",
+          name: $("#r-name", root).value.trim(),
+          enabled: $("#r-enabled", root).checked,
+          direction: $("#r-direction", root).value,
+          action: $("#r-action", root).value,
+          protocol: $("#r-proto", root).value,
+          src_address: $("#r-src", root).value.trim(),
+          dst_address: $("#r-dst", root).value.trim(),
+          src_port: $("#r-sport", root).value.trim(),
+          dst_port: $("#r-dport", root).value.trim(),
+          interface: $("#r-iface", root).value,
+        };
+        if (!payload.name) {
+          toast("Укажите название правила", "err");
+          return;
+        }
+        closeModal();
+        onSave(payload);
+      },
+    },
+  ]);
+}
+
 /* ---------------- журнал ---------------- */
 
 async function renderLog() {
@@ -937,6 +1262,7 @@ async function renderPassword() {
 const routes = {
   "/overview": renderOverview,
   "/interfaces": renderInterfaces,
+  "/filter": renderFilter,
   "/firewall": renderFirewall,
   "/log": renderLog,
   "/password": renderPassword,

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +22,9 @@ const defaultTable = "netmgr"
 // RenderState собирает правила nftables по состоянию.
 func RenderState(st *State) string {
 	table := defaultTable
+	filter := st.Filter
+	filter.normalize()
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "table inet %s {\n", table)
 
@@ -45,10 +49,24 @@ func RenderState(st *State) string {
 	}
 	b.WriteString("\t}\n")
 
-	// Пропуск проброшенных соединений, если политика forward — drop.
+	// Межсетевой экран: входящий трафик (к самому серверу).
+	b.WriteString("\tchain input {\n")
+	fmt.Fprintf(&b, "\t\ttype filter hook input priority filter; policy %s;\n", filter.InputPolicy)
+	b.WriteString(baseInputRules())
+	for _, r := range filter.Rules {
+		if !r.Enabled || r.Direction != DirInput {
+			continue
+		}
+		if line := renderFilterRule(r); line != "" {
+			b.WriteString(line)
+		}
+	}
+	b.WriteString("\t}\n")
+
+	// Транзитный трафик: проброшенные соединения идут до правил пользователя.
 	b.WriteString("\tchain forward {\n")
-	b.WriteString("\t\ttype filter hook forward priority filter; policy accept;\n")
-	b.WriteString("\t\tct state established,related accept comment \"netmgr:stateful\"\n")
+	fmt.Fprintf(&b, "\t\ttype filter hook forward priority filter; policy %s;\n", filter.ForwardPolicy)
+	b.WriteString(baseForwardRules())
 	for _, p := range st.PortForwards {
 		if !p.Enabled {
 			continue
@@ -57,9 +75,141 @@ func RenderState(st *State) string {
 			iifExpr(p.Interface), p.TargetIP,
 			protoPortExpr(p.Protocol, p.TargetPort), p.ID)
 	}
+	for _, r := range filter.Rules {
+		if !r.Enabled || r.Direction != DirForward {
+			continue
+		}
+		if line := renderFilterRule(r); line != "" {
+			b.WriteString(line)
+		}
+	}
 	b.WriteString("\t}\n")
+
+	// Исходящий трафик.
+	b.WriteString("\tchain output {\n")
+	fmt.Fprintf(&b, "\t\ttype filter hook output priority filter; policy %s;\n", filter.OutputPolicy)
+	b.WriteString(baseOutputRules())
+	for _, r := range filter.Rules {
+		if !r.Enabled || r.Direction != DirOutput {
+			continue
+		}
+		if line := renderFilterRule(r); line != "" {
+			b.WriteString(line)
+		}
+	}
+	b.WriteString("\t}\n")
+
 	b.WriteString("}\n")
 	return b.String()
+}
+
+// baseInputRules — базовые правила входящего трафика. Они не отключаются:
+// без них экран с политикой drop ломает работу самой системы.
+func baseInputRules() string {
+	var b strings.Builder
+	b.WriteString("\t\tct state established,related accept comment \"netmgr:base:stateful\"\n")
+	b.WriteString("\t\tct state invalid drop comment \"netmgr:base:invalid\"\n")
+	b.WriteString("\t\tiifname \"lo\" accept comment \"netmgr:base:loopback\"\n")
+	b.WriteString("\t\tudp sport 67 udp dport 68 accept comment \"netmgr:base:dhcp-client\"\n")
+	b.WriteString("\t\ticmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, " +
+		"nd-neighbor-advert, nd-redirect, packet-too-big, time-exceeded, parameter-problem } " +
+		"accept comment \"netmgr:base:icmpv6-nd\"\n")
+	return b.String()
+}
+
+func baseForwardRules() string {
+	var b strings.Builder
+	b.WriteString("\t\tct state established,related accept comment \"netmgr:base:stateful\"\n")
+	b.WriteString("\t\tct state invalid drop comment \"netmgr:base:invalid\"\n")
+	return b.String()
+}
+
+func baseOutputRules() string {
+	var b strings.Builder
+	b.WriteString("\t\tct state established,related accept comment \"netmgr:base:stateful\"\n")
+	b.WriteString("\t\toifname \"lo\" accept comment \"netmgr:base:loopback\"\n")
+	return b.String()
+}
+
+// renderFilterRule формирует строку правила; пустая строка — правило
+// пропущено (некорректные порты не проходят валидацию заранее).
+func renderFilterRule(r FilterRule) string {
+	var parts []string
+
+	ifaceExpr := "iifname"
+	if r.Direction == DirOutput {
+		ifaceExpr = "oifname"
+	}
+	if r.Interface != "" {
+		parts = append(parts, fmt.Sprintf("%s %q", ifaceExpr, r.Interface))
+	}
+
+	family := ""
+	if r.SrcAddress != "" || r.DstAddress != "" {
+		family = "ip"
+		if f, err := addressFamily(firstNonEmpty(r.SrcAddress, r.DstAddress)); err == nil && f == "inet6" {
+			family = "ip6"
+		}
+	}
+	if r.SrcAddress != "" {
+		parts = append(parts, fmt.Sprintf("%s saddr %s", family, r.SrcAddress))
+	}
+	if r.DstAddress != "" {
+		parts = append(parts, fmt.Sprintf("%s daddr %s", family, r.DstAddress))
+	}
+
+	switch r.Protocol {
+	case "tcp", "udp":
+		if r.SrcPort != "" {
+			if expr, ok := portMatch(r.Protocol+" sport", r.SrcPort); ok {
+				parts = append(parts, expr)
+			}
+		}
+		if r.DstPort != "" {
+			if expr, ok := portMatch(r.Protocol+" dport", r.DstPort); ok {
+				parts = append(parts, expr)
+			}
+		}
+		if r.SrcPort == "" && r.DstPort == "" {
+			parts = append(parts, r.Protocol)
+		}
+	case "icmp":
+		parts = append(parts, "meta l4proto icmp")
+	case "icmpv6":
+		parts = append(parts, "meta l4proto icmpv6")
+	}
+
+	return fmt.Sprintf("\t\t%s %s comment \"netmgr:rule:%s\"\n",
+		strings.Join(parts, " "), r.Action, r.ID)
+}
+
+// portMatch формирует выражение порта: `dport 80` или `dport { 80, 443, 8000-8010 }`.
+func portMatch(field, spec string) (string, bool) {
+	ports, err := ParsePorts(spec)
+	if err != nil || len(ports) == 0 {
+		return "", false
+	}
+	if len(ports) == 1 && ports[0].From == ports[0].To {
+		return fmt.Sprintf("%s %d", field, ports[0].From), true
+	}
+	items := make([]string, 0, len(ports))
+	for _, p := range ports {
+		if p.From == p.To {
+			items = append(items, strconv.Itoa(p.From))
+		} else {
+			items = append(items, fmt.Sprintf("%d-%d", p.From, p.To))
+		}
+	}
+	return fmt.Sprintf("%s { %s }", field, strings.Join(items, ", ")), true
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func oifExpr(ifaces []string) string {
