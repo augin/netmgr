@@ -59,6 +59,44 @@ type Config struct {
 	// NFTBinary / IPBinary — пути к внешним утилитам (ищутся в PATH).
 	NFTBinary string `json:"nft_binary"`
 	IPBinary  string `json:"ip_binary"`
+
+	// TLSMode — способ получения TLS-сертификата:
+	// self-signed (самоподписанный), custom (свой сертификат), acme (Let's Encrypt).
+	TLSMode string `json:"tls_mode"`
+	// ACME — настройки выпуска сертификатов (Let's Encrypt и совместимые).
+	ACME ACMEConfig `json:"acme"`
+}
+
+// Режимы TLS.
+const (
+	TLSModeSelfSigned = "self-signed"
+	TLSModeCustom     = "custom"
+	TLSModeACME       = "acme"
+)
+
+// ACMEConfig — настройки выпуска сертификатов ACME.
+type ACMEConfig struct {
+	Email     string   `json:"email"`
+	Domains   []string `json:"domains"`
+	Directory string   `json:"directory"`
+	KeyType   string   `json:"key_type"` // ecdsa | rsa
+	AutoRenew bool     `json:"auto_renew"`
+	RenewDays int      `json:"renew_days"` // за сколько дней до истечения продлевать
+	// Файлы аккаунтового ключа и выданного сертификата.
+	AccountKey string `json:"account_key"`
+	CertFile   string `json:"cert_file"`
+	KeyFile    string `json:"key_file"`
+	// Сведения о последней попытке выпуска.
+	LastError string `json:"last_error,omitempty"`
+	LastIssue string `json:"last_issue,omitempty"` // RFC3339
+}
+
+// ActiveTLS возвращает пути к активным файлам сертификата и ключа.
+func (c *Config) ActiveTLS() (cert, key string) {
+	if c.TLSMode == TLSModeACME {
+		return c.ACME.CertFile, c.ACME.KeyFile
+	}
+	return c.TLSCert, c.TLSKey
 }
 
 // Default возвращает конфигурацию со значениями по умолчанию
@@ -80,6 +118,16 @@ func Default() *Config {
 		SysctlFile:      "/etc/sysctl.d/90-netmgr.conf",
 		NFTBinary:       "nft",
 		IPBinary:        "ip",
+		TLSMode:         TLSModeSelfSigned,
+		ACME: ACMEConfig{
+			Directory:  "https://acme-v02.api.letsencrypt.org/directory",
+			KeyType:    "ecdsa",
+			AutoRenew:  true,
+			RenewDays:  30,
+			AccountKey: "/etc/netmgr/tls/acme-account.key",
+			CertFile:   "/etc/netmgr/tls/acme-cert.pem",
+			KeyFile:    "/etc/netmgr/tls/acme-key.pem",
+		},
 	}
 }
 
@@ -160,6 +208,27 @@ func (c *Config) applyDefaults() {
 	if c.SysctlFile == "" {
 		c.SysctlFile = d.SysctlFile
 	}
+	if c.TLSMode == "" {
+		c.TLSMode = d.TLSMode
+	}
+	if c.ACME.Directory == "" {
+		c.ACME.Directory = d.ACME.Directory
+	}
+	if c.ACME.KeyType == "" {
+		c.ACME.KeyType = d.ACME.KeyType
+	}
+	if c.ACME.RenewDays == 0 {
+		c.ACME.RenewDays = d.ACME.RenewDays
+	}
+	if c.ACME.AccountKey == "" {
+		c.ACME.AccountKey = d.ACME.AccountKey
+	}
+	if c.ACME.CertFile == "" {
+		c.ACME.CertFile = d.ACME.CertFile
+	}
+	if c.ACME.KeyFile == "" {
+		c.ACME.KeyFile = d.ACME.KeyFile
+	}
 	if c.NFTBinary == "" {
 		c.NFTBinary = d.NFTBinary
 	}
@@ -182,7 +251,46 @@ func (c *Config) Validate() error {
 	if c.InterfacesFile == "" {
 		return fmt.Errorf("не задан путь к конфигурации интерфейсов")
 	}
-	return ValidateInterfaceLabels(c.InterfaceLabels)
+	if err := ValidateInterfaceLabels(c.InterfaceLabels); err != nil {
+		return err
+	}
+	return c.validateTLS()
+}
+
+// validateTLS проверяет настройки TLS и ACME.
+func (c *Config) validateTLS() error {
+	switch c.TLSMode {
+	case TLSModeSelfSigned, TLSModeCustom, TLSModeACME:
+	case "":
+		c.TLSMode = TLSModeSelfSigned
+	default:
+		return fmt.Errorf("режим TLS должен быть self-signed, custom или acme")
+	}
+	if c.TLSMode != TLSModeACME {
+		return nil
+	}
+	a := &c.ACME
+	if strings.TrimSpace(a.Email) == "" {
+		return fmt.Errorf("для ACME укажите email")
+	}
+	if len(a.Domains) == 0 {
+		return fmt.Errorf("для ACME укажите домены")
+	}
+	for _, d := range a.Domains {
+		if !strings.Contains(d, ".") || strings.ContainsAny(d, " /\t\n") {
+			return fmt.Errorf("некорректный домен %q", d)
+		}
+	}
+	if !strings.HasPrefix(a.Directory, "https://") {
+		return fmt.Errorf("каталог ACME должен начинаться с https://")
+	}
+	if a.KeyType != "ecdsa" && a.KeyType != "rsa" {
+		return fmt.Errorf("тип ключа должен быть ecdsa или rsa")
+	}
+	if a.RenewDays < 1 || a.RenewDays > 89 {
+		return fmt.Errorf("срок продления должен быть в диапазоне 1–89 дней")
+	}
+	return nil
 }
 
 // ValidateInterfaceLabels проверяет названия интерфейсов.

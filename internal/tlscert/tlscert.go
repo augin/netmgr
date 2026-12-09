@@ -2,6 +2,7 @@
 package tlscert
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,6 +15,50 @@ import (
 	"os"
 	"time"
 )
+
+// Info — сведения о TLS-сертификате.
+type Info struct {
+	Subject    string    `json:"subject"`
+	Issuer     string    `json:"issuer"`
+	NotBefore  time.Time `json:"not_before"`
+	NotAfter   time.Time `json:"not_after"`
+	DNSNames   []string  `json:"dns_names"`
+	SelfSigned bool      `json:"self_signed"`
+	DaysLeft   int       `json:"days_left"`
+}
+
+// ReadInfo разбирает сертификат по пути к файлу.
+func ReadInfo(certPath string) (*Info, error) {
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil, fmt.Errorf("чтение сертификата: %w", err)
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, fmt.Errorf("в файле %s нет PEM-блока", certPath)
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("разбор сертификата: %w", err)
+	}
+	subject := cert.Subject.CommonName
+	if subject == "" {
+		subject = cert.Subject.String()
+	}
+	issuer := cert.Issuer.CommonName
+	if issuer == "" {
+		issuer = cert.Issuer.String()
+	}
+	return &Info{
+		Subject:    subject,
+		Issuer:     issuer,
+		NotBefore:  cert.NotBefore,
+		NotAfter:   cert.NotAfter,
+		DNSNames:   cert.DNSNames,
+		SelfSigned: bytes.Equal(cert.RawIssuer, cert.RawSubject),
+		DaysLeft:   int(time.Until(cert.NotAfter).Hours() / 24),
+	}, nil
+}
 
 // Ensure проверяет наличие сертификата и ключа; при отсутствии генерирует
 // самоподписанную пару (ECDSA P-256) с SAN для localhost и адресов хоста.

@@ -38,6 +38,10 @@ type Server struct {
 	audit    *audit.Logger
 	started  time.Time
 
+	reloader     *certReloader
+	challengesMu sync.Mutex
+	challenges   map[string]string
+
 	mu    sync.Mutex
 	state *firewall.State
 }
@@ -72,9 +76,11 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 			NFTBinary: cfg.NFTBinary,
 			RulesFile: cfg.RulesFile,
 		},
-		audit:   logger,
-		state:   state,
-		started: time.Now(),
+		audit:      logger,
+		state:      state,
+		started:    time.Now(),
+		reloader:   &certReloader{},
+		challenges: map[string]string{},
 	}
 	s.sessions.SetCredentials(cfg.Username, cfg.PasswordHash)
 	s.applier.OnChange = func(action, detail string) {
@@ -143,11 +149,11 @@ func (s *Server) Run() error {
 	if s.cfg.ListenHTTP != "" {
 		httpSrv = &http.Server{
 			Addr:              s.cfg.ListenHTTP,
-			Handler:           s.redirectToHTTPS(),
+			Handler:           s.httpHandler(),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		go func() {
-			log.Printf("HTTP-слушатель %s (редирект на HTTPS)", s.cfg.ListenHTTP)
+			log.Printf("HTTP-слушатель %s (редирект на HTTPS, проверки ACME)", s.cfg.ListenHTTP)
 			if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				errCh <- fmt.Errorf("http: %w", err)
 			}
@@ -155,8 +161,17 @@ func (s *Server) Run() error {
 	}
 
 	if s.cfg.ListenHTTPS != "" {
+		// Самоподписанный сертификат — режим по умолчанию и запасной вариант.
 		if err := tlscert.Ensure(s.cfg.TLSCert, s.cfg.TLSKey); err != nil {
 			return err
+		}
+		certPath, keyPath := s.cfg.ActiveTLS()
+		if err := s.reloader.Load(certPath, keyPath); err != nil {
+			log.Printf("внимание: не удалось загрузить %s: %v", certPath, err)
+			log.Printf("используется самоподписанный сертификат %s", s.cfg.TLSCert)
+			if err := s.reloader.Load(s.cfg.TLSCert, s.cfg.TLSKey); err != nil {
+				return err
+			}
 		}
 		httpsSrv = &http.Server{
 			Addr:              s.cfg.ListenHTTPS,
@@ -166,12 +181,13 @@ func (s *Server) Run() error {
 			WriteTimeout:      60 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			TLSConfig: &tls.Config{
-				MinVersion: tls.VersionTLS12,
+				MinVersion:     tls.VersionTLS12,
+				GetCertificate: s.reloader.GetCertificate,
 			},
 		}
 		go func() {
 			log.Printf("HTTPS-слушатель %s", s.cfg.ListenHTTPS)
-			if err := httpsSrv.ListenAndServeTLS(s.cfg.TLSCert, s.cfg.TLSKey); err != nil && err != http.ErrServerClosed {
+			if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
 				errCh <- fmt.Errorf("https: %w", err)
 			}
 		}()
@@ -179,6 +195,7 @@ func (s *Server) Run() error {
 
 	stop := make(chan struct{})
 	go s.sessions.PurgePeriodically(stop)
+	go s.tlsRenewLoop(stop)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -225,6 +242,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/interfaces", authed(s.handleInterfaces))
 	mux.Handle("GET /api/labels", authed(s.handleLabelsGet))
 	mux.Handle("PUT /api/labels", authed(s.handleLabelsPut))
+	mux.Handle("GET /api/tls", authed(s.handleTLSGet))
+	mux.Handle("PUT /api/tls", authed(s.handleTLSPut))
+	mux.Handle("POST /api/tls/issue", authed(s.handleTLSIssue))
 	mux.Handle("GET /api/interfaces/{name}", authed(s.handleInterfaceGet))
 	mux.Handle("PUT /api/interfaces/{name}", authed(s.handleInterfaceSave))
 	mux.Handle("DELETE /api/interfaces/{name}/{family}", authed(s.handleInterfaceDelete))

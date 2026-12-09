@@ -1379,6 +1379,20 @@ function bindTabs() {
       location.hash = b.getAttribute("data-fwtab") === "forward" ? "#/portforwards" : "#/filter";
     });
   });
+  $$("[data-admintab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.adminTab = b.getAttribute("data-admintab") === "tls" ? "tls" : "main";
+      render();
+    });
+  });
+}
+
+// Вкладки страницы «Управление».
+function adminTabs() {
+  return `<div class="tabs">
+    <button class="${state.adminTab === "tls" ? "" : "active"}" data-admintab="main" type="button">Основные</button>
+    <button class="${state.adminTab === "tls" ? "active" : ""}" data-admintab="tls" type="button">TLS и ACME</button>
+  </div>`;
 }
 
 function ruleRow(r, idx) {
@@ -1932,7 +1946,150 @@ async function renderRouting() {
 
 /* ================= Управление ================= */
 
+// «Управление» → вкладка «TLS и ACME».
+async function renderAdminTLS() {
+  let data;
+  try {
+    data = await api("/api/tls");
+  } catch (err) {
+    $("#view").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+    return;
+  }
+  const cert = data.cert;
+  const acme = data.acme || {};
+  const statusBadge = !cert
+    ? '<span class="badge badge-down">нет данных</span>'
+    : cert.self_signed
+      ? '<span class="badge badge-warn">самоподписанный</span>'
+      : cert.days_left > 0
+        ? '<span class="badge badge-up"><span class="dot"></span>действует</span>'
+        : '<span class="badge badge-err">истёк</span>';
+
+  $("#view").innerHTML = `
+    ${adminTabs()}
+
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Сертификат</h2><p>Текущий сертификат, которым служба отвечает на HTTPS-запросы</p></div>
+        ${statusBadge}
+      </div>
+      ${cert ? `
+      <div class="kv">
+        <div class="kv-row"><span class="k">Объект</span><span class="v mono">${esc(cert.subject)}</span></div>
+        <div class="kv-row"><span class="k">Издатель</span><span class="v mono">${esc(cert.issuer)}</span></div>
+        <div class="kv-row"><span class="k">Домены</span><span class="v mono">${esc((cert.dns_names || []).join(", ") || "—")}</span></div>
+        <div class="kv-row"><span class="k">Действителен до</span><span class="v">${esc(new Date(cert.not_after).toLocaleString("ru-RU"))}</span></div>
+        <div class="kv-row"><span class="k">Осталось дней</span><span class="v">${esc(cert.days_left)}</span></div>
+      </div>` : '<div class="muted">Сертификат не прочитан</div>'}
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Настройки TLS</h2><p>Самоподписанный сертификат, собственный файл или выпуск Let's Encrypt</p></div>
+      </div>
+      <div class="form-grid">
+        ${sel("tls-mode", "Режим сертификата", data.mode || "self-signed", [
+          ["self-signed", "Самоподписанный"],
+          ["custom", "Свой сертификат (PEM)"],
+          ["acme", "Let's Encrypt (ACME)"],
+        ])}
+      </div>
+
+      <div id="tls-custom" class="form-grid mt-16">
+        ${fld("tls-cert-file", "Файл сертификата (PEM)", data.tls_cert || "")}
+        ${fld("tls-key-file", "Файл приватного ключа (PEM)", data.tls_key || "")}
+      </div>
+
+      <div id="tls-acme">
+        <div class="form-grid mt-16">
+          ${fld("acme-email", "Email", acme.email || "", { help: "Для уведомлений Let's Encrypt" })}
+          ${fld("acme-domains", "Домены", (acme.domains || []).join(", "), { help: "Через запятую: router.example.com" })}
+          ${sel("acme-directory", "Каталог ACME", acme.directory || "https://acme-v02.api.letsencrypt.org/directory", [
+            ["https://acme-v02.api.letsencrypt.org/directory", "Let's Encrypt (продакшн)"],
+            ["https://acme-staging-v02.api.letsencrypt.org/directory", "Let's Encrypt (тестовый)"],
+            ["custom", "Свой каталог…"],
+          ])}
+          ${fld("acme-directory-custom", "URL каталога ACME", acme.directory || "")}
+          ${sel("acme-keytype", "Тип ключа", acme.key_type || "ecdsa", [["ecdsa", "ECDSA P-256"], ["rsa", "RSA 2048"]])}
+          ${fld("acme-renew-days", "Продлевать за, дней", acme.renew_days || 30, { type: "number", help: "Автопродление за указанное число дней до истечения" })}
+        </div>
+        <div class="checks my-14">
+          ${chk("acme-autorenew", "Продлевать сертификат автоматически", acme.auto_renew)}
+        </div>
+        ${acme.last_issue ? `<div class="muted small">Последний выпуск: ${esc(new Date(acme.last_issue).toLocaleString("ru-RU"))}</div>` : ""}
+        ${acme.last_error ? `<div class="alert alert-err mt-10">Последняя ошибка: ${esc(acme.last_error)}</div>` : ""}
+      </div>
+
+      <div class="row mt-16">
+        <button class="btn btn-primary" id="tls-save" type="button">Сохранить настройки</button>
+        <button class="btn" id="tls-issue" type="button">Получить сертификат сейчас</button>
+      </div>
+    </div>`;
+
+  const syncTLS = () => {
+    const mode = $("#tls-mode").value;
+    $("#tls-custom").style.display = mode === "custom" ? "" : "none";
+    $("#tls-acme").style.display = mode === "acme" ? "" : "none";
+    const dirSel = $("#acme-directory");
+    $("#acme-directory-custom").closest(".field").style.display = dirSel.value === "custom" ? "" : "none";
+  };
+  $("#tls-mode").addEventListener("change", syncTLS);
+  $("#acme-directory").addEventListener("change", syncTLS);
+  syncTLS();
+
+  const collect = () => {
+    const dirSel = $("#acme-directory").value;
+    return {
+      mode: $("#tls-mode").value,
+      acme: {
+        email: $("#acme-email").value.trim(),
+        domains: $("#acme-domains").value.split(",").map((d) => d.trim()).filter(Boolean),
+        directory: dirSel === "custom" ? $("#acme-directory-custom").value.trim() : dirSel,
+        key_type: $("#acme-keytype").value,
+        auto_renew: $("#acme-autorenew").checked,
+        renew_days: parseInt($("#acme-renew-days").value, 10) || 30,
+        account_key: acme.account_key || "",
+        cert_file: acme.cert_file || "",
+        key_file: acme.key_file || "",
+        last_error: acme.last_error || "",
+        last_issue: acme.last_issue || "",
+      },
+      tls_cert: $("#tls-cert-file").value.trim(),
+      tls_key: $("#tls-key-file").value.trim(),
+    };
+  };
+
+  $("#tls-save").addEventListener("click", async () => {
+    try {
+      await api("/api/tls", { method: "PUT", body: collect() });
+      toast("Настройки TLS сохранены");
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  $("#tls-issue").addEventListener("click", async () => {
+    const btn = $("#tls-issue");
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = "Выпуск сертификата…";
+    try {
+      await api("/api/tls/issue", { method: "POST", body: {} });
+      toast("Сертификат выпущен и установлен");
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  });
+}
+
 async function renderAdmin() {
+  if (state.adminTab === "tls") {
+    return renderAdminTLS();
+  }
   let ipv6 = { supported: false, enabled: false };
   try {
     ipv6 = await api("/api/ipv6");
@@ -1940,6 +2097,7 @@ async function renderAdmin() {
 
   $("#view").innerHTML = `
     <div id="job-slot"></div>
+    ${adminTabs()}
 
     <div class="panel panel-narrow">
       ${switchRow("ipv6-toggle", "IPv6",
