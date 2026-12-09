@@ -7,17 +7,24 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
+
+// tlsRoots позволяет тестам подменить доверенные сертификаты TLS
+// (nil — системные).
+var tlsRoots *x509.CertPool
 
 // dnsTimeout — таймаут запроса к апстрим-серверу.
 const dnsTimeout = 5 * time.Second
 
-// Resolver — локальный DNS-форвардер с шифрованием DoT. Слушает :53,
-// обслуживает запросы из локальных сетей и пересылает их апстриму
-// поверх TLS (RFC 7858).
+// Resolver — локальный DNS-форвардер. Слушает :53, обслуживает запросы
+// из локальных сетей и пересылает их выбранным серверам: обычным (UDP/TCP)
+// или с шифрованием DoT (RFC 7858). Каждый сервер можно привязать
+// к интерфейсу — запросы уйдут через него.
 type Resolver struct {
 	mu       sync.Mutex
 	settings Settings
@@ -35,15 +42,16 @@ func New(logf func(format string, args ...any)) *Resolver {
 	return &Resolver{logf: logf}
 }
 
-// Apply приводит форвардер в соответствие настройкам: при режиме DoT
-// слушатель запускается (или перезапускается), иначе останавливается.
+// Apply приводит форвардер в соответствие настройкам: при режиме
+// managed слушатель запускается (или перезапускается при изменении
+// списка серверов), иначе останавливается.
 func (r *Resolver) Apply(s Settings) error {
-	if s.Mode != ModeDoT {
+	if s.Mode != ModeManaged {
 		r.Stop()
 		return nil
 	}
 	r.mu.Lock()
-	same := r.runningLocked() && equalServers(r.settings.Servers, s.Servers)
+	same := r.runningLocked() && sameServers(r.settings.Servers, s.Servers)
 	r.mu.Unlock()
 	if same {
 		return nil
@@ -73,7 +81,7 @@ func (r *Resolver) Start(s Settings) error {
 	r.wg.Add(2)
 	go r.serveUDP(udp)
 	go r.serveTCP(tcp)
-	r.logf("DNS-форвардер DoT запущен: %s", strings.Join(s.Servers, ", "))
+	r.logf("DNS-форвардер запущен: серверов %d", len(s.Servers))
 	return nil
 }
 
@@ -104,19 +112,19 @@ func (r *Resolver) runningLocked() bool {
 	return r.udp != nil || r.tcp != nil
 }
 
-// Servers возвращает текущие апстрим-серверы.
-func (r *Resolver) Servers() []string {
+// Servers возвращает текущие серверы.
+func (r *Resolver) Servers() []Server {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]string(nil), r.settings.Servers...)
+	return append([]Server(nil), r.settings.Servers...)
 }
 
-func equalServers(a, b []string) bool {
+func sameServers(a, b []Server) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if strings.TrimSpace(a[i]) != strings.TrimSpace(b[i]) {
+		if a[i] != b[i] {
 			return false
 		}
 	}
@@ -168,7 +176,7 @@ func (r *Resolver) serveTCP(listener net.Listener) {
 func (r *Resolver) handleTCP(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	if !allowedSource(conn.RemoteAddr().(*net.TCPAddr).IP) {
+	if addr, ok := conn.RemoteAddr().(*net.TCPAddr); ok && !allowedSource(addr.IP) {
 		return
 	}
 
@@ -196,39 +204,86 @@ func (r *Resolver) handleTCP(conn net.Conn) {
 // handle обрабатывает один DNS-запрос.
 func (r *Resolver) handle(msg []byte) []byte {
 	r.mu.Lock()
-	servers := append([]string(nil), r.settings.Servers...)
+	servers := append([]Server(nil), r.settings.Servers...)
 	r.mu.Unlock()
 	if len(servers) == 0 {
 		return servfail(msg)
 	}
 
+	qname := QuestionName(msg)
 	var lastErr error
-	for _, server := range servers {
-		resp, err := forwardDoT(server, msg, nil)
+	for _, server := range rangeFor(servers, qname) {
+		resp, err := forward(server, msg)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		return resp
 	}
-	r.logf("DNS: апстрим недоступен: %v", lastErr)
+	r.logf("DNS: %s: апстримы недоступны: %v", qname, lastErr)
 	return servfail(msg)
 }
 
-// forwardDoT пересылает DNS-запрос апстриму поверх TLS (RFC 7858).
-// roots задаёт доверенные сертификаты (nil — системные).
-func forwardDoT(spec string, msg []byte, roots *x509.CertPool) ([]byte, error) {
-	addr, port, sni, err := parseDoT(spec)
+// rangeFor упорядочивает серверы для имени запроса: серверы с
+// подходящим доменом — вперёд (от болееSpecificного к общим),
+// затем остальные в порядке списка.
+func rangeFor(servers []Server, qname string) []Server {
+	var matched, rest []Server
+	for _, s := range servers {
+		if s.Domain != "" && s.Matches(qname) {
+			matched = append(matched, s)
+		} else {
+			rest = append(rest, s)
+		}
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		return len(matched[i].Domain) > len(matched[j].Domain)
+	})
+	return append(matched, rest...)
+}
+
+// forward пересылает запрос выбранному серверу.
+func forward(server Server, msg []byte) ([]byte, error) {
+	switch server.Type {
+	case TypeDoT:
+		return forwardDoT(server, msg)
+	default:
+		return forwardPlain(server, msg)
+	}
+}
+
+// forwardPlain пересылает запрос обычному DNS-серверу (UDP с фолбэком
+// на TCP при усечённом ответе).
+func forwardPlain(server Server, msg []byte) ([]byte, error) {
+	conn, err := dial("udp", server.Addr(), server.Interface)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := tls.Dial("tcp", net.JoinHostPort(addr, port), &tls.Config{
-		ServerName: sni,
-		MinVersion: tls.VersionTLS12,
-		RootCAs:    roots,
-	})
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(dnsTimeout))
+
+	if _, err := conn.Write(msg); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 4096)
+	n, err := conn.Read(buf)
 	if err != nil {
-		return nil, fmt.Errorf("DoT %s: %w", spec, err)
+		return nil, err
+	}
+	resp := buf[:n]
+	// TC=1 — ответ усечён, повторяем по TCP.
+	if n >= 4 && binary.BigEndian.Uint16(resp[2:4])&0x0200 != 0 {
+		return forwardTCP(server, msg)
+	}
+	out := make([]byte, n)
+	copy(out, resp)
+	return out, nil
+}
+
+func forwardTCP(server Server, msg []byte) ([]byte, error) {
+	conn, err := dial("tcp", server.Addr(), server.Interface)
+	if err != nil {
+		return nil, err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(dnsTimeout))
@@ -241,6 +296,43 @@ func forwardDoT(spec string, msg []byte, roots *x509.CertPool) ([]byte, error) {
 	if _, err := conn.Write(msg); err != nil {
 		return nil, err
 	}
+	return readTCPMessage(conn)
+}
+
+// forwardDoT пересылает запрос апстриму поверх TLS (RFC 7858).
+func forwardDoT(server Server, msg []byte) ([]byte, error) {
+	raw, err := dial("tcp", server.Addr(), server.Interface)
+	if err != nil {
+		return nil, err
+	}
+	fqdn := server.FQDN
+	if fqdn == "" {
+		fqdn = server.Address
+	}
+	conn := tls.Client(raw, &tls.Config{
+		ServerName: fqdn,
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    tlsRoots,
+	})
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(dnsTimeout))
+	if err := conn.Handshake(); err != nil {
+		return nil, fmt.Errorf("DoT %s: %w", server.Addr(), err)
+	}
+
+	var lenBuf [2]byte
+	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(msg)))
+	if _, err := conn.Write(lenBuf[:]); err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(msg); err != nil {
+		return nil, err
+	}
+	return readTCPMessage(conn)
+}
+
+func readTCPMessage(conn net.Conn) ([]byte, error) {
+	var lenBuf [2]byte
 	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
 		return nil, err
 	}
@@ -255,6 +347,24 @@ func forwardDoT(spec string, msg []byte, roots *x509.CertPool) ([]byte, error) {
 	return resp, nil
 }
 
+// dial устанавливает соединение; при заданном интерфейсе соединение
+// привязывается к нему (SO_BINDTODEVICE) — запросы уходят через него.
+func dial(network, addr, iface string) (net.Conn, error) {
+	d := &net.Dialer{Timeout: dnsTimeout}
+	if iface != "" {
+		d.Control = func(_, _ string, c syscall.RawConn) error {
+			var opErr error
+			if err := c.Control(func(fd uintptr) {
+				opErr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, iface)
+			}); err != nil {
+				return err
+			}
+			return opErr
+		}
+	}
+	return d.Dial(network, addr)
+}
+
 // servfail формирует ответ SERVFAIL на запрос.
 func servfail(msg []byte) []byte {
 	if len(msg) < 12 {
@@ -262,13 +372,13 @@ func servfail(msg []byte) []byte {
 	}
 	resp := make([]byte, len(msg))
 	copy(resp, msg)
-	// QR=1 (ответ), RCODE=2 (server failure), RA=1.
+	// QR=1 (ответ), RA=1, RCODE=2 (server failure).
 	flags := binary.BigEndian.Uint16(resp[2:4])
-	flags |= 0x8080 // QR + RA
+	flags |= 0x8080
 	flags = (flags &^ 0x000F) | 2
 	binary.BigEndian.PutUint16(resp[2:4], flags)
-	binary.BigEndian.PutUint16(resp[6:8], 0)  // ANCOUNT
-	binary.BigEndian.PutUint16(resp[8:10], 0) // NSCOUNT
+	binary.BigEndian.PutUint16(resp[6:8], 0)
+	binary.BigEndian.PutUint16(resp[8:10], 0)
 	binary.BigEndian.PutUint16(resp[10:12], 0)
 	return resp
 }

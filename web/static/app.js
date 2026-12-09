@@ -2201,15 +2201,40 @@ async function renderRouting() {
 
 const DNS_MODES = [
   ["system", "Как в системе — не управлять"],
-  ["manual", "Вручную (без шифрования)"],
-  ["dot", "DNS-over-TLS (DoT) — шифрованный"],
+  ["managed", "Управлять списком серверов"],
 ];
 
-const DNS_MODE_HELP = {
-  system: "netmgr не трогает /etc/resolv.conf — используются DNS, настроенные в системе",
-  manual: "Обычные DNS-серверы: IP-адреса, по одному в строке",
-  dot: "Шифрованный DNS over TLS: спецификация «адрес@порт#имя», например 1.1.1.1@853#cloudflare-dns.com",
-};
+const DNS_TYPE_LABELS = { plain: "DNS", dot: "DoT" };
+
+const SVG_LOCK_OPEN = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 5.7-1.3"/></svg>';
+const SVG_LOCK_CLOSED = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>';
+const SVG_PENCIL = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M13.5 3.5l3 3L7 16H4v-3z"/></svg>';
+const SVG_DELETE = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10"/></svg>';
+const SVG_PLUS = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 4v12M4 10h12"/></svg>';
+
+// Карточка DNS-сервера (как в Keenetic).
+function dnsServerCard(sv) {
+  const dot = sv.type === "dot";
+  const iface = sv.interface ? ifaceTitle(sv.interface) : "Любой интерфейс";
+  return `
+    <div class="dns-card">
+      <div class="dns-card-left">
+        <span class="dns-lock ${dot ? "dns-lock--closed" : ""}">${dot ? SVG_LOCK_CLOSED : SVG_LOCK_OPEN}</span>
+        <span class="dns-type">${esc(DNS_TYPE_LABELS[sv.type] || "")}</span>
+      </div>
+      <div class="dns-card-right">
+        <div class="dns-card-desc">${esc(iface)}${sv.domain ? ` · домен <span class="mono">${esc(sv.domain)}</span>` : ""}</div>
+        <div class="dns-card-rows">
+          <div class="dns-card-row"><span class="k">Адрес</span><span class="v mono">${esc(sv.address)}:${esc(sv.port || (dot ? 853 : 53))}</span></div>
+          ${dot && sv.fqdn ? `<div class="dns-card-row"><span class="k">FQDN (TLS)</span><span class="v mono">${esc(sv.fqdn)}</span></div>` : ""}
+        </div>
+      </div>
+      <div class="dns-card-tools">
+        <button class="btn btn-sm btn-ghost" data-dns-edit="${esc(sv.id)}" type="button" title="Изменить">${SVG_PENCIL}</button>
+        <button class="btn btn-sm btn-ghost" data-dns-del="${esc(sv.id)}" type="button" title="Удалить">${SVG_DELETE}</button>
+      </div>
+    </div>`;
+}
 
 async function renderDNS() {
   let data;
@@ -2222,36 +2247,33 @@ async function renderDNS() {
   const st = data.settings || { mode: "system", servers: [] };
   const status = data.status || {};
   const catalog = data.catalog || [];
+  const servers = st.servers || [];
 
   $("#view").innerHTML = `
-    <p class="page-sub">Глобальные DNS-серверы системы — обычные или с шифрованием DoT</p>
+    <p class="page-sub">DNS-серверы системы — обычные и с шифрованием DoT, с привязкой к интерфейсам</p>
     <div id="job-slot"></div>
 
     <div class="panel">
       <div class="panel-head">
         <div>
           <h2>DNS-серверы</h2>
-          <p>Применяются ко всей системе; в режиме DoT netmgr работает локальным DNS-форвардером и обслуживает клиентов сети</p>
+          <p>Запросы обрабатывает локальный форвардер панели; серверу и клиентам сети отвечает 127.0.0.1</p>
         </div>
         ${status.listener ? '<span class="badge badge-up"><span class="dot"></span>форвардер работает</span>' : '<span class="badge badge-down">форвардер остановлен</span>'}
       </div>
 
       <div class="form-grid">
-        ${sel("dns-mode", "Режим работы", st.mode || "system", DNS_MODES)}
-        ${sel("dns-provider", "Провайдер", "custom",
-          [["custom", "Свой список серверов"]].concat(catalog.map((p) => [p.id, p.name])))}
+        ${sel("dns-mode", "Режим работы", st.mode || "system", DNS_MODES, { help: "«Как в системе» — панель не трогает DNS" })}
       </div>
 
-      <div class="field wide mt-16">
-        <textarea id="dns-servers" placeholder=" ">${esc((st.servers || []).join("\n"))}</textarea>
-        <label for="dns-servers">Серверы</label>
-        <div class="help" id="dns-help">${esc(DNS_MODE_HELP[st.mode] || "")}</div>
+      <div class="dns-list ${st.mode === "managed" ? "" : "dns-list--disabled"}">
+        ${servers.length ? servers.map(dnsServerCard).join("") : '<div class="muted">Серверов нет</div>'}
       </div>
 
-      <div class="row mt-16">
-        <button class="btn btn-primary" id="dns-save" type="button">Применить</button>
+      <div class="dns-list-footer">
+        <button class="btn" id="dns-add" type="button" ${st.mode === "managed" ? "" : "disabled"}>${SVG_PLUS} Добавить сервер</button>
         <div class="row">
-          <input id="dns-test-name" value="example.com" class="dns-test-input" placeholder="example.com">
+          <input id="dns-test-name" class="dns-test-input" value="example.com" placeholder="example.com">
           <button class="btn" id="dns-test" type="button">Проверить разрешение</button>
         </div>
       </div>
@@ -2261,55 +2283,64 @@ async function renderDNS() {
     <div class="panel">
       <div class="panel-head"><div><h2>Текущее состояние</h2></div></div>
       <div class="kv">
-        <div class="kv-row"><span class="k">Форвардер DoT</span><span class="v">${status.listener ? "работает" : "остановлен"}</span></div>
-        <div class="kv-row"><span class="k">Апстрим-серверы</span><span class="v mono">${esc((status.upstreams || []).join(", ") || "—")}</span></div>
+        <div class="kv-row"><span class="k">Форвардер</span><span class="v">${status.listener ? "работает" : "остановлен"}</span></div>
+        <div class="kv-row"><span class="k">Серверов в списке</span><span class="v">${servers.length}</span></div>
       </div>
       <pre class="code">${esc(status.resolv_conf || "(файл пуст)")}</pre>
     </div>`;
 
-  const sync = () => {
-    const mode = $("#dns-mode").value;
-    $("#dns-help").textContent = DNS_MODE_HELP[mode] || "";
-  };
-
-  $("#dns-mode").addEventListener("change", () => {
-    sync();
-    // При смене режима подставляем серверы выбранного провайдера.
-    const provider = $("#dns-provider").value;
-    if (provider !== "custom") {
-      fillServers(provider);
-    }
-  });
-
-  $("#dns-provider").addEventListener("change", () => {
-    const provider = $("#dns-provider").value;
-    if (provider !== "custom") {
-      fillServers(provider);
-    }
-  });
-
-  const fillServers = (providerID) => {
-    const p = catalog.find((x) => x.id === providerID);
-    if (!p) return;
-    const mode = $("#dns-mode").value;
-    const list = mode === "dot" ? p.dot : p.manual;
-    $("#dns-servers").value = (list || []).join("\n");
-    sync();
-  };
-
-  $("#dns-save").addEventListener("click", async () => {
-    const mode = $("#dns-mode").value;
-    const servers = $("#dns-servers").value.split("\n").map((v) => v.trim()).filter(Boolean);
+  // Применение настроек (список и режим) через PUT целиком.
+  const apply = async (mode, list, message) => {
     try {
       await api("/api/dns", {
         method: "PUT",
-        body: { mode, servers: mode === "system" ? [] : servers },
+        body: { mode, servers: mode === "system" ? [] : list },
       });
-      toast("Настройки DNS применены");
+      toast(message || "Настройки DNS применены");
       render();
     } catch (err) {
       toast(err.message, "err");
+      render();
     }
+  };
+
+  $("#dns-mode").addEventListener("change", (e) => {
+    const mode = e.target.value;
+    if (mode === "managed" && servers.length === 0) {
+      toast("Сначала добавьте DNS-сервер", "err");
+      render();
+      return;
+    }
+    apply(mode, servers, mode === "system" ? "DNS переведён в режим «Как в системе»" : "Управление DNS-серверами включено");
+  });
+
+  $("#dns-add").addEventListener("click", () => {
+    openDnsServerModal(null, catalog, (sv) => {
+      apply("managed", servers.concat([sv]), "DNS-сервер добавлен");
+    });
+  });
+
+  $$("[data-dns-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = servers.findIndex((x) => x.id === btn.getAttribute("data-dns-edit"));
+      if (idx < 0) return;
+      openDnsServerModal(servers[idx], catalog, (sv) => {
+        const next = servers.slice();
+        sv.id = servers[idx].id;
+        next[idx] = sv;
+        apply("managed", next, "DNS-сервер изменён");
+      });
+    });
+  });
+
+  $$("[data-dns-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-dns-del");
+      const sv = servers.find((x) => x.id === id);
+      confirmDialog("Удаление DNS-сервера",
+        `Удалить сервер ${sv ? sv.address : id}?`,
+        () => apply("managed", servers.filter((x) => x.id !== id), "DNS-сервер удалён"));
+    });
   });
 
   $("#dns-test").addEventListener("click", async () => {
@@ -2327,6 +2358,92 @@ async function renderDNS() {
       out.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
     }
   });
+}
+
+// Редактор DNS-сервера (как в Keenetic).
+async function openDnsServerModal(sv, catalog, onSave) {
+  const isNew = !sv;
+  const s = sv || { type: "plain", address: "", port: 0, fqdn: "", interface: "", domain: "" };
+
+  // Список интерфейсов для привязки.
+  let names = state.dnsIfaceNames || [];
+  if (!names.length) {
+    try {
+      const data = await api("/api/interfaces");
+      names = (data.interfaces || []).map((i) => i.name).filter((n) => n !== "lo");
+      state.dnsIfaceNames = names;
+    } catch (e) { names = []; }
+  }
+
+  const body = el(`<div>
+    <div class="form-grid">
+      ${sel("d-provider", "Провайдер (быстрый выбор)", "custom",
+        [["custom", "Свой сервер"]].concat(catalog.map((p) => [p.id, p.name])),
+        { help: "Выбор заполнит адрес и имя TLS автоматически" })}
+    </div>
+    <div class="form-grid mt-16">
+      ${sel("d-type", "Тип", s.type || "plain", [["plain", "Обычный DNS"], ["dot", "DoT — с шифрованием TLS"]])}
+      ${fld("d-address", "Адрес сервера", s.address || "", { help: "IP-адрес, например 1.1.1.1" })}
+      ${fld("d-port", "Порт", s.port || (s.type === "dot" ? 853 : 53), { type: "number" })}
+      ${fld("d-fqdn", "FQDN (имя TLS)", s.fqdn || "", { help: "Имя из сертификата сервера, например cloudflare-dns.com" })}
+      ${sel("d-iface", "Выход через интерфейс", s.interface || "", [["", "Любой интерфейс"]].concat(names.map((n) => [n, ifaceTitle(n)])),
+        { help: "Запросы к серверу пойдут через выбранный интерфейс (VPN, WARP и пр.)" })}
+      ${fld("d-domain", "Домен (необязательно)", s.domain || "", { help: "Направлять запросы этого домена на сервер, например ru" })}
+    </div>
+  </div>`);
+
+  const sync = () => {
+    const dot = $("#d-type", body).value === "dot";
+    $("#d-fqdn", body).closest(".field").style.display = dot ? "" : "none";
+    if (!$("#d-port", body).dataset.touched) {
+      $("#d-port", body).value = dot ? 853 : 53;
+    }
+  };
+  body.addEventListener("change", (e) => {
+    if (e.target.id === "d-type") sync();
+    if (e.target.id === "d-port") e.target.dataset.touched = "1";
+    if (e.target.id === "d-provider") {
+      const p = catalog.find((x) => x.id === e.target.value);
+      if (!p) return;
+      const dot = $("#d-type", body).value === "dot";
+      const list = dot ? p.dot : p.plain;
+      if (!list || !list.length) return;
+      const spec = list[0];
+      if (dot) {
+        const [addr, fqdn] = spec.split("#");
+        $("#d-address", body).value = addr.split("@")[0];
+        $("#d-fqdn", body).value = fqdn || "";
+        $("#d-port", body).value = 853;
+      } else {
+        $("#d-address", body).value = spec;
+      }
+    }
+  });
+
+  openModal(isNew ? "Добавление DNS-сервера" : `DNS-сервер ${s.address}`, body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: isNew ? "Добавить" : "Сохранить",
+      primary: true,
+      onClick: (root) => {
+        const payload = {
+          id: s.id || "",
+          type: $("#d-type", root).value,
+          address: $("#d-address", root).value.trim(),
+          port: parseInt($("#d-port", root).value, 10) || 0,
+          fqdn: $("#d-fqdn", root).value.trim(),
+          interface: $("#d-iface", root).value,
+          domain: $("#d-domain", root).value.trim(),
+        };
+        if (!payload.address) {
+          toast("Укажите адрес сервера", "err");
+          return;
+        }
+        closeModal();
+        onSave(payload);
+      },
+    },
+  ]);
 
   sync();
 }

@@ -675,3 +675,35 @@ th.col-switch { width: 42px; }
   .view { padding: 16px; }
   .topbar { padding: 14px 16px 0; }
 }
+
+/* карточки DNS-серверов (как в Keenetic) */
+.dns-list { display: flex; flex-direction: column; gap: 12px; margin: 18px 0 6px; }
+.dns-list--disabled { opacity: 0.55; pointer-events: none; }
+.dns-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.dns-card-left { display: flex; align-items: center; gap: 10px; min-width: 82px; }
+.dns-lock { width: 22px; height: 22px; color: var(--ok); display: inline-flex; }
+.dns-lock svg { width: 22px; height: 22px; }
+.dns-lock--closed { color: var(--accent); }
+.dns-type { font-size: 12px; font-weight: 700; color: var(--accent); }
+.dns-card-right { flex: 1; }
+.dns-card-desc { font-weight: 600; margin-bottom: 6px; }
+.dns-card-rows { display: flex; gap: 24px; flex-wrap: wrap; }
+.dns-card-row { display: flex; gap: 8px; font-size: 13px; }
+.dns-card-row .k { color: var(--text-dim); }
+.dns-card-tools { display: flex; gap: 6px; }
+.dns-list-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
