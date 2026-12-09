@@ -310,6 +310,20 @@ html, body {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+.dns-test-input {
+  width: 220px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 14px;
+}
+.dns-test-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 @media (max-width: 900px) {
   .vpn-peer-row { grid-template-columns: 1fr 1fr; }
 }

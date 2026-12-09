@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"netmgr/internal/dnsresolve"
 	"netmgr/internal/netroute"
 )
 
@@ -38,6 +39,8 @@ type State struct {
 	// AppliedRoutes — что реально применено в системе (для удаления
 	// маршрутов, убранных из списка).
 	AppliedRoutes []netroute.Route `json:"applied_routes"`
+	// DNS — глобальные настройки DNS (раздел «DNS»).
+	DNS dnsresolve.Settings `json:"dns"`
 }
 
 var ifNameRe = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)

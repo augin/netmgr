@@ -21,6 +21,7 @@ import (
 	"netmgr/internal/audit"
 	"netmgr/internal/auth"
 	"netmgr/internal/config"
+	"netmgr/internal/dnsresolve"
 	"netmgr/internal/firewall"
 	"netmgr/internal/netif"
 	"netmgr/internal/sysctlx"
@@ -43,6 +44,7 @@ type Server struct {
 	reloader     *certReloader
 	challengesMu sync.Mutex
 	challenges   map[string]string
+	resolver     *dnsresolve.Resolver
 
 	mu    sync.Mutex
 	state *firewall.State
@@ -79,6 +81,7 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 			RulesFile: cfg.RulesFile,
 		},
 		addons:     &addons.Manager{},
+		resolver:   dnsresolve.New(log.Printf),
 		audit:      logger,
 		state:      state,
 		started:    time.Now(),
@@ -200,6 +203,12 @@ func (s *Server) Run() error {
 	go s.sessions.PurgePeriodically(stop)
 	go s.tlsRenewLoop(stop)
 
+	// Глобальные DNS: форвардер DoT и /etc/resolv.conf.
+	if err := s.applyDNS(s.currentState().DNS); err != nil {
+		log.Printf("внимание: не удалось применить DNS-настройки: %v", err)
+	}
+	defer s.resolver.Stop()
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
@@ -263,6 +272,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/static-routes", authed(s.handleStaticRouteCreate))
 	mux.Handle("PUT /api/static-routes/{id}", authed(s.handleStaticRouteUpdate))
 	mux.Handle("DELETE /api/static-routes/{id}", authed(s.handleStaticRouteDelete))
+	mux.Handle("GET /api/dns", authed(s.handleDNSGet))
+	mux.Handle("PUT /api/dns", authed(s.handleDNSPut))
+	mux.Handle("POST /api/dns/test", authed(s.handleDNSTest))
 	mux.Handle("GET /api/interfaces/{name}", authed(s.handleInterfaceGet))
 	mux.Handle("PUT /api/interfaces/{name}", authed(s.handleInterfaceSave))
 	mux.Handle("DELETE /api/interfaces/{name}/{family}", authed(s.handleInterfaceDelete))

@@ -2197,6 +2197,140 @@ async function renderRouting() {
 
 /* ================= Управление ================= */
 
+/* ================= DNS ================= */
+
+const DNS_MODES = [
+  ["system", "Как в системе — не управлять"],
+  ["manual", "Вручную (без шифрования)"],
+  ["dot", "DNS-over-TLS (DoT) — шифрованный"],
+];
+
+const DNS_MODE_HELP = {
+  system: "netmgr не трогает /etc/resolv.conf — используются DNS, настроенные в системе",
+  manual: "Обычные DNS-серверы: IP-адреса, по одному в строке",
+  dot: "Шифрованный DNS over TLS: спецификация «адрес@порт#имя», например 1.1.1.1@853#cloudflare-dns.com",
+};
+
+async function renderDNS() {
+  let data;
+  try {
+    data = await api("/api/dns");
+  } catch (err) {
+    $("#view").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+    return;
+  }
+  const st = data.settings || { mode: "system", servers: [] };
+  const status = data.status || {};
+  const catalog = data.catalog || [];
+
+  $("#view").innerHTML = `
+    <p class="page-sub">Глобальные DNS-серверы системы — обычные или с шифрованием DoT</p>
+    <div id="job-slot"></div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>DNS-серверы</h2>
+          <p>Применяются ко всей системе; в режиме DoT netmgr работает локальным DNS-форвардером и обслуживает клиентов сети</p>
+        </div>
+        ${status.listener ? '<span class="badge badge-up"><span class="dot"></span>форвардер работает</span>' : '<span class="badge badge-down">форвардер остановлен</span>'}
+      </div>
+
+      <div class="form-grid">
+        ${sel("dns-mode", "Режим работы", st.mode || "system", DNS_MODES)}
+        ${sel("dns-provider", "Провайдер", "custom",
+          [["custom", "Свой список серверов"]].concat(catalog.map((p) => [p.id, p.name])))}
+      </div>
+
+      <div class="field wide mt-16">
+        <textarea id="dns-servers" placeholder=" ">${esc((st.servers || []).join("\n"))}</textarea>
+        <label for="dns-servers">Серверы</label>
+        <div class="help" id="dns-help">${esc(DNS_MODE_HELP[st.mode] || "")}</div>
+      </div>
+
+      <div class="row mt-16">
+        <button class="btn btn-primary" id="dns-save" type="button">Применить</button>
+        <div class="row">
+          <input id="dns-test-name" value="example.com" class="dns-test-input" placeholder="example.com">
+          <button class="btn" id="dns-test" type="button">Проверить разрешение</button>
+        </div>
+      </div>
+      <div id="dns-test-result" class="mt-16"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2>Текущее состояние</h2></div></div>
+      <div class="kv">
+        <div class="kv-row"><span class="k">Форвардер DoT</span><span class="v">${status.listener ? "работает" : "остановлен"}</span></div>
+        <div class="kv-row"><span class="k">Апстрим-серверы</span><span class="v mono">${esc((status.upstreams || []).join(", ") || "—")}</span></div>
+      </div>
+      <pre class="code">${esc(status.resolv_conf || "(файл пуст)")}</pre>
+    </div>`;
+
+  const sync = () => {
+    const mode = $("#dns-mode").value;
+    $("#dns-help").textContent = DNS_MODE_HELP[mode] || "";
+  };
+
+  $("#dns-mode").addEventListener("change", () => {
+    sync();
+    // При смене режима подставляем серверы выбранного провайдера.
+    const provider = $("#dns-provider").value;
+    if (provider !== "custom") {
+      fillServers(provider);
+    }
+  });
+
+  $("#dns-provider").addEventListener("change", () => {
+    const provider = $("#dns-provider").value;
+    if (provider !== "custom") {
+      fillServers(provider);
+    }
+  });
+
+  const fillServers = (providerID) => {
+    const p = catalog.find((x) => x.id === providerID);
+    if (!p) return;
+    const mode = $("#dns-mode").value;
+    const list = mode === "dot" ? p.dot : p.manual;
+    $("#dns-servers").value = (list || []).join("\n");
+    sync();
+  };
+
+  $("#dns-save").addEventListener("click", async () => {
+    const mode = $("#dns-mode").value;
+    const servers = $("#dns-servers").value.split("\n").map((v) => v.trim()).filter(Boolean);
+    try {
+      await api("/api/dns", {
+        method: "PUT",
+        body: { mode, servers: mode === "system" ? [] : servers },
+      });
+      toast("Настройки DNS применены");
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  $("#dns-test").addEventListener("click", async () => {
+    const name = $("#dns-test-name").value.trim() || "example.com";
+    const out = $("#dns-test-result");
+    out.innerHTML = '<div class="muted">Проверка…</div>';
+    try {
+      const res = await api("/api/dns/test", { method: "POST", body: { name } });
+      if (res.error) {
+        out.innerHTML = `<div class="alert alert-err">Не удалось разрешить ${esc(res.name)}: ${esc(res.error)}</div>`;
+      } else {
+        out.innerHTML = `<div class="alert alert-info">${esc(res.name)} → ${esc((res.addresses || []).join(", "))} (${esc(res.elapsed_ms)} мс)</div>`;
+      }
+    } catch (err) {
+      out.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+    }
+  });
+
+  sync();
+}
+
 /* ================= VPN (WireGuard / AWG) ================= */
 
 function isFullTunnel(tun) {
@@ -2994,6 +3128,7 @@ const routes = {
   "/filter": { title: "Межсетевой экран", render: () => { state.fwTab = "rules"; return renderFilter(); } },
   "/portforwards": { title: "Проброс портов", render: () => { state.fwTab = "forward"; return renderPortForwards(); } },
   "/routing": { title: "Маршрутизация и NAT", render: renderRouting },
+  "/dns": { title: "DNS", render: renderDNS },
   "/vpn": { title: "VPN", render: renderVPN },
   "/admin": { title: "Управление", render: renderAdmin },
   "/log": { title: "Журнал", render: renderLog },
