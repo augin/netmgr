@@ -267,6 +267,42 @@ func TestRenderFilterRules(t *testing.T) {
 	}
 }
 
+func TestRenderProtocolWithoutPorts(t *testing.T) {
+	// Протокол без портов: голый `tcp`/`udp` — синтаксическая ошибка nft,
+	// нужен meta l4proto.
+	st := &State{
+		Filter: FilterState{
+			InputPolicy: PolicyAccept, ForwardPolicy: PolicyAccept, OutputPolicy: PolicyAccept,
+			Rules: []FilterRule{
+				{
+					ID: "fr-1", Name: "Весь TCP", Enabled: true,
+					Direction: DirInput, Action: ActionAccept,
+					SrcType: AddrAny, DstType: AddrAny,
+					Protocol: ProtoTCP,
+				},
+				{
+					ID: "fr-2", Name: "Весь UDP", Enabled: true,
+					Direction: DirForward, Action: ActionDrop,
+					SrcType: AddrAny, DstType: AddrAny,
+					Protocol: ProtoUDP,
+				},
+			},
+		},
+	}
+	rules := RenderState(st)
+	for _, want := range []string{
+		`meta l4proto tcp accept comment "netmgr:rule:fr-1"`,
+		`meta l4proto udp drop comment "netmgr:rule:fr-2"`,
+	} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("нет %q\n%s", want, rules)
+		}
+	}
+	if strings.Contains(rules, "\ttcp accept") || strings.Contains(rules, "\tudp drop") {
+		t.Errorf("голый протокол без payload недопустим:\n%s", rules)
+	}
+}
+
 func TestRenderICMPv6Manual(t *testing.T) {
 	code := 1
 	st := &State{

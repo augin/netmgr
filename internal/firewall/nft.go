@@ -156,18 +156,28 @@ func renderFilterRule(r FilterRule) string {
 	// Протокол и его параметры.
 	switch r.Protocol {
 	case ProtoTCP, ProtoUDP:
-		if r.SrcPortOp != PortAny {
-			if expr, ok := portExpr(r.Protocol+" sport", r.SrcPortOp, r.SrcPortFrom, r.SrcPortTo); ok {
+		// Пустой оператор порта означает «Любой».
+		srcOp, dstOp := r.SrcPortOp, r.DstPortOp
+		if srcOp == "" {
+			srcOp = PortAny
+		}
+		if dstOp == "" {
+			dstOp = PortAny
+		}
+		if srcOp != PortAny {
+			if expr, ok := portExpr(r.Protocol+" sport", srcOp, r.SrcPortFrom, r.SrcPortTo); ok {
 				parts = append(parts, expr)
 			}
 		}
-		if r.DstPortOp != PortAny {
-			if expr, ok := portExpr(r.Protocol+" dport", r.DstPortOp, r.DstPortFrom, r.DstPortTo); ok {
+		if dstOp != PortAny {
+			if expr, ok := portExpr(r.Protocol+" dport", dstOp, r.DstPortFrom, r.DstPortTo); ok {
 				parts = append(parts, expr)
 			}
 		}
-		if r.SrcPortOp == PortAny && r.DstPortOp == PortAny {
-			parts = append(parts, r.Protocol)
+		if srcOp == PortAny && dstOp == PortAny {
+			// Голый `tcp`/`udp` без payload-выражения — синтаксическая
+			// ошибка nft, используется meta l4proto.
+			parts = append(parts, "meta l4proto "+r.Protocol)
 		}
 	case ProtoICMP:
 		parts = append(parts, icmpExpr("icmp", r)...)
