@@ -45,6 +45,16 @@ type ApplyResult struct {
 	Output    string `json:"output"`
 }
 
+// Backup сохраняет резервную копию содержимого файла конфигурации.
+// Возвращает путь к копии (или пустую строку при ошибке).
+func (a *Applier) Backup(orig []byte) string {
+	path, err := a.backup(orig)
+	if err != nil {
+		return ""
+	}
+	return path
+}
+
 // Set применяет конфигурацию интерфейса и планирует автоскат.
 func (a *Applier) Set(cfg IfaceConfig) (*ApplyResult, error) {
 	if err := ValidateConfig(cfg); err != nil {

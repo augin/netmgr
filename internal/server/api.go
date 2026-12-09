@@ -256,6 +256,10 @@ func (s *Server) handleInterfaceSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Резервная копия перед записью — чтобы любое изменение можно было откатить.
+	if orig, err := os.ReadFile(s.cfg.InterfacesFile); err == nil {
+		s.applier.Backup(orig)
+	}
 	if err := os.WriteFile(s.cfg.InterfacesFile, file.Render(), 0644); err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("запись конфигурации: %v", err))
 		return
@@ -695,6 +699,9 @@ func (s *Server) handleInterfaceDelete(w http.ResponseWriter, r *http.Request) {
 	if !file.Delete(name, family) {
 		writeError(w, http.StatusNotFound, "описание интерфейса не найдено")
 		return
+	}
+	if orig, err := os.ReadFile(s.cfg.InterfacesFile); err == nil {
+		s.applier.Backup(orig)
 	}
 	if err := os.WriteFile(s.cfg.InterfacesFile, file.Render(), 0644); err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("запись конфигурации: %v", err))

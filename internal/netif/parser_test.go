@@ -217,6 +217,101 @@ func TestValidateConfig(t *testing.T) {
 	}
 }
 
+func TestExtraAddresses(t *testing.T) {
+	src := `iface eth0 inet static
+	address 192.0.2.1/24
+	up ip addr add 10.0.0.5/24 dev eth0 # Резервный
+	down ip addr del 10.0.0.5/24 dev eth0
+	up ip route replace 10.0.0.0/24 via 10.0.0.1 dev eth0
+	down ip route del 10.0.0.0/24 via 10.0.0.1 dev eth0
+`
+	f, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := ToConfig(f.Get("eth0", "inet"))
+	if len(cfg.ExtraAddresses) != 1 {
+		t.Fatalf("ожидался 1 дополнительный адрес, получено %d: %+v", len(cfg.ExtraAddresses), cfg.ExtraAddresses)
+	}
+	ea := cfg.ExtraAddresses[0]
+	if ea.Address != "10.0.0.5/24" || ea.Gateway != "10.0.0.1" || ea.Comment != "Резервный" {
+		t.Errorf("некорректный разбор: %+v", ea)
+	}
+	for _, o := range cfg.Extra {
+		if o.Key == "up" || o.Key == "down" {
+			t.Errorf("команды up/down не должны остаться в доп. опциях: %+v", o)
+		}
+	}
+
+	// Генерация из модели даёт эквивалентный файл.
+	cfg2 := cfg
+	cfg2.ExtraAddresses = []ExtraAddress{{Address: "10.0.0.5/24", Gateway: "10.0.0.1", Comment: "Резервный"}}
+	f2, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f2.Set(cfg2); err != nil {
+		t.Fatal(err)
+	}
+	out := string(f2.Render())
+	for _, want := range []string{
+		"up ip addr add 10.0.0.5/24 dev eth0 # Резервный",
+		"down ip addr del 10.0.0.5/24 dev eth0",
+		"up ip route replace 10.0.0.0/24 via 10.0.0.1 dev eth0",
+		"down ip route del 10.0.0.0/24 via 10.0.0.1 dev eth0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("в файле нет строки %q:\n%s", want, out)
+		}
+	}
+
+	// Идемпотентность: повторный разбор даёт тот же результат.
+	f3, err := Parse([]byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg3 := ToConfig(f3.Get("eth0", "inet"))
+	if len(cfg3.ExtraAddresses) != 1 || cfg3.ExtraAddresses[0] != ea {
+		t.Errorf("round-trip изменил данные: %+v", cfg3.ExtraAddresses)
+	}
+}
+
+func TestExtraAddressesValidate(t *testing.T) {
+	base := IfaceConfig{Name: "eth0", Family: "inet", Method: "static", Address: "192.0.2.1/24"}
+	ok := base
+	ok.ExtraAddresses = []ExtraAddress{{Address: "10.0.0.5/24", Gateway: "10.0.0.1", Comment: "Гостевая"}}
+	if err := ValidateConfig(ok); err != nil {
+		t.Errorf("корректная конфигурация отклонена: %v", err)
+	}
+
+	bad := []func(*IfaceConfig){
+		func(c *IfaceConfig) { c.ExtraAddresses = []ExtraAddress{{Address: "10.0.0.5"}} },
+		func(c *IfaceConfig) { c.ExtraAddresses = []ExtraAddress{{Address: "192.0.2.1/24"}} },
+		func(c *IfaceConfig) {
+			c.ExtraAddresses = []ExtraAddress{{Address: "10.0.0.5/24", Gateway: "не-адрес"}}
+		},
+		func(c *IfaceConfig) {
+			c.ExtraAddresses = []ExtraAddress{{Address: "2001:db8::5/64", Gateway: "10.0.0.1"}}
+		},
+		func(c *IfaceConfig) {
+			c.ExtraAddresses = []ExtraAddress{{Address: "10.0.0.5/24", Comment: strings.Repeat("х", 129)}}
+		},
+		func(c *IfaceConfig) {
+			c.ExtraAddresses = []ExtraAddress{{Address: "10.0.0.5/24", Comment: "строка\nперенос"}}
+		},
+		func(c *IfaceConfig) {
+			c.ExtraAddresses = []ExtraAddress{{Address: "10.0.0.5/24"}, {Address: "10.0.0.5/24"}}
+		},
+	}
+	for i, mutate := range bad {
+		cfg := base
+		mutate(&cfg)
+		if err := ValidateConfig(cfg); err == nil {
+			t.Errorf("случай %d должен быть отклонён", i)
+		}
+	}
+}
+
 func TestRoundTripIdempotent(t *testing.T) {
 	f1, err := Parse([]byte(sample))
 	if err != nil {

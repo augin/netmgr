@@ -1,3 +1,20 @@
+netmgr (1.0.5-1) unstable; urgency=medium
+
+  * Резервная копия /etc/network/interfaces создаётся теперь и при
+    обычном сохранении конфигурации, и при удалении описания интерфейса —
+    раньше копия снималась только перед применением.
+
+ -- augin <augin@users.noreply.github.com>  Wed, 09 Dec 2026 18:40:00 +0300
+
+netmgr (1.0.4-1) unstable; urgency=medium
+
+  * Дополнительные IP-адреса у интерфейсов: список адресов ip/префикс,
+    шлюз и комментарий (кнопка «Дополнительные IP» в списке интерфейсов).
+    Сохраняются в interfaces(5) командами up/down `ip addr add|del`,
+    шлюз — парой маршрутов `ip route replace|del` на сеть адреса.
+
+ -- augin <augin@users.noreply.github.com>  Wed, 09 Dec 2026 17:55:00 +0300
+
 netmgr (1.0.3-1) unstable; urgency=medium
 
   * Названия интерфейсов (WAN, LAN, DMZ…): задаются на странице

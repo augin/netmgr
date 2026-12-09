@@ -27,15 +27,25 @@ type Stanza struct {
 
 // IfaceConfig — представление stanzа для API/интерфейса.
 type IfaceConfig struct {
-	Name         string   `json:"name"`
-	Family       string   `json:"family"`
-	Method       string   `json:"method"`
-	Auto         bool     `json:"auto"`
-	AllowHotplug bool     `json:"allow_hotplug"`
-	Address      string   `json:"address"`
-	Gateway      string   `json:"gateway"`
-	DNS          []string `json:"dns"`
-	Extra        []Option `json:"extra"`
+	Name           string         `json:"name"`
+	Family         string         `json:"family"`
+	Method         string         `json:"method"`
+	Auto           bool           `json:"auto"`
+	AllowHotplug   bool           `json:"allow_hotplug"`
+	Address        string         `json:"address"`
+	Gateway        string         `json:"gateway"`
+	DNS            []string       `json:"dns"`
+	Extra          []Option       `json:"extra"`
+	ExtraAddresses []ExtraAddress `json:"extra_addresses"`
+}
+
+// ExtraAddress — дополнительный IP-адрес интерфейса.
+// В файле interfaces(5) хранится командами up/down `ip addr add|del`,
+// шлюз — парой команд `ip route replace|del` на сеть этого адреса.
+type ExtraAddress struct {
+	Address string `json:"address"` // IP/префикс, например 10.0.0.5/24
+	Gateway string `json:"gateway"` // шлюз сети адреса (необязательно)
+	Comment string `json:"comment"` // комментарий
 }
 
 // node — элемент файла: либо stanz, либо пачка «чужих» строк
@@ -55,6 +65,12 @@ var (
 	ifaceNameRe = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)
 	optionKeyRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 	ipv4Re      = regexp.MustCompile(`^\d{1,3}(\.\d{1,3}){3}$`)
+
+	// Шаблоны команд up/down для дополнительных адресов (iproute2).
+	reAddrAdd  = regexp.MustCompile(`^ip addr add (\S+) dev (\S+)(?:\s+#\s?(.*))?$`)
+	reAddrDel  = regexp.MustCompile(`^ip addr del (\S+) dev \S+(?:\s+#.*)?$`)
+	reRouteAdd = regexp.MustCompile(`^ip route replace (\S+) via (\S+) dev \S+(?:\s+#.*)?$`)
+	reRouteDel = regexp.MustCompile(`^ip route del (\S+) via \S+ dev \S+(?:\s+#.*)?$`)
 )
 
 // Parse разбирает содержимое файла interfaces(5).
@@ -347,6 +363,8 @@ func ToConfig(s *Stanza) IfaceConfig {
 			cfg.Extra = append(cfg.Extra, o)
 		}
 	}
+	// Команды up/down для дополнительных адресов переводим в структуру.
+	cfg.ExtraAddresses, cfg.Extra = extractExtraAddresses(cfg.Extra)
 	if netmask != "" && cfg.Address != "" && !strings.Contains(cfg.Address, "/") {
 		if ones := prefixFromNetmask(netmask); ones > 0 {
 			cfg.Address = fmt.Sprintf("%s/%d", cfg.Address, ones)
@@ -392,7 +410,115 @@ func configToStanza(cfg IfaceConfig) *Stanza {
 		s.Options = append(s.Options, Option{Key: "dns-nameservers", Value: strings.Join(cfg.DNS, " ")})
 	}
 	s.Options = append(s.Options, cfg.Extra...)
+	for _, ea := range cfg.ExtraAddresses {
+		s.Options = append(s.Options, ea.options(s.Name)...)
+	}
 	return s
+}
+
+// extractExtraAddresses выделяет из опций команды up/down дополнительных
+// адресов и возвращает оставшиеся опции.
+func extractExtraAddresses(opts []Option) (extra []ExtraAddress, rest []Option) {
+	used := make([]bool, len(opts))
+
+	// Первый проход: up ip addr add <адрес> dev <интерфейс> [# комментарий].
+	for i, o := range opts {
+		if o.Key != "up" {
+			continue
+		}
+		if m := reAddrAdd.FindStringSubmatch(o.Value); m != nil {
+			extra = append(extra, ExtraAddress{
+				Address: m[1],
+				Comment: strings.TrimSpace(m[3]),
+			})
+			used[i] = true
+		}
+	}
+
+	// Второй проход: маршруты (шлюз) и команды удаления.
+	for i, o := range opts {
+		if used[i] {
+			continue
+		}
+		switch o.Key {
+		case "up":
+			if m := reRouteAdd.FindStringSubmatch(o.Value); m != nil && attachGateway(extra, m[1], m[2]) {
+				used[i] = true
+			}
+		case "down":
+			if m := reAddrDel.FindStringSubmatch(o.Value); m != nil && hasExtraAddress(extra, m[1]) {
+				used[i] = true
+			} else if m := reRouteDel.FindStringSubmatch(o.Value); m != nil && hasExtraNetwork(extra, m[1]) {
+				used[i] = true
+			}
+		}
+	}
+
+	for i, o := range opts {
+		if !used[i] {
+			rest = append(rest, o)
+		}
+	}
+	return extra, rest
+}
+
+// attachGateway привязывает шлюз к дополнительному адресу с указанной сетью.
+func attachGateway(extra []ExtraAddress, network, gateway string) bool {
+	for i := range extra {
+		if networkOf(extra[i].Address) == network {
+			extra[i].Gateway = gateway
+			return true
+		}
+	}
+	return false
+}
+
+func hasExtraAddress(extra []ExtraAddress, address string) bool {
+	for _, ea := range extra {
+		if ea.Address == address {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExtraNetwork(extra []ExtraAddress, network string) bool {
+	for _, ea := range extra {
+		if networkOf(ea.Address) == network {
+			return true
+		}
+	}
+	return false
+}
+
+// networkOf возвращает сеть адреса в нотации CIDR (10.0.0.5/24 → 10.0.0.0/24).
+func networkOf(address string) string {
+	_, ipnet, err := net.ParseCIDR(address)
+	if err != nil {
+		return ""
+	}
+	return ipnet.String()
+}
+
+// options формирует строки up/down для дополнительного адреса.
+func (e ExtraAddress) options(iface string) []Option {
+	add := "ip addr add " + e.Address + " dev " + iface
+	if c := strings.TrimSpace(e.Comment); c != "" {
+		add += " # " + c
+	}
+	out := []Option{
+		{Key: "up", Value: add},
+		{Key: "down", Value: "ip addr del " + e.Address + " dev " + iface},
+	}
+	if e.Gateway != "" {
+		if netw := networkOf(e.Address); netw != "" {
+			out = append(out,
+				Option{Key: "up", Value: fmt.Sprintf("ip route replace %s via %s dev %s", netw, e.Gateway, iface)},
+				Option{Key: "down", Value: fmt.Sprintf("ip route del %s via %s dev %s", netw, e.Gateway, iface)},
+			)
+		}
+	}
+	return out
 }
 
 // ValidateConfig проверяет конфигурацию интерфейса перед записью.
@@ -450,6 +576,37 @@ func ValidateConfig(cfg IfaceConfig) error {
 		}
 		if strings.ContainsAny(o.Value, "\n\r") {
 			return fmt.Errorf("значение опции %q содержит перевод строки", o.Key)
+		}
+	}
+
+	// Дополнительные IP-адреса.
+	seenAddrs := map[string]bool{}
+	if cfg.Address != "" {
+		seenAddrs[cfg.Address] = true
+	}
+	for _, ea := range cfg.ExtraAddresses {
+		ip, _, err := net.ParseCIDR(ea.Address)
+		if err != nil {
+			return fmt.Errorf("дополнительный адрес %q должен быть в формате IP/префикс, например 10.0.0.5/24", ea.Address)
+		}
+		if seenAddrs[ea.Address] {
+			return fmt.Errorf("адрес %q указан дважды", ea.Address)
+		}
+		seenAddrs[ea.Address] = true
+		if ea.Gateway != "" {
+			gw := net.ParseIP(ea.Gateway)
+			if gw == nil {
+				return fmt.Errorf("некорректный шлюз %q у адреса %q", ea.Gateway, ea.Address)
+			}
+			if (ip.To4() == nil) != (gw.To4() == nil) {
+				return fmt.Errorf("шлюз %q должен быть из того же семейства, что и адрес %q", ea.Gateway, ea.Address)
+			}
+		}
+		if len(ea.Comment) > 128 {
+			return fmt.Errorf("слишком длинный комментарий у адреса %q (максимум 128 символов)", ea.Address)
+		}
+		if strings.ContainsAny(ea.Comment, "\n\r") {
+			return fmt.Errorf("комментарий у адреса %q содержит перевод строки", ea.Address)
 		}
 	}
 	return nil

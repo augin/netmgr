@@ -496,11 +496,13 @@ async function renderInterfaces() {
                 <td>${i.up ? '<span class="badge badge-up"><span class="dot"></span>UP</span>' : '<span class="badge badge-down">DOWN</span>'}
                   <div class="muted small">${esc(i.state || "")}</div></td>
                 <td class="mono">${i.addresses && i.addresses.length ? esc(i.addresses.join(", ")) : "—"}</td>
-                <td class="mono">${cfg ? `${esc(cfg.method)}${cfg.address ? " · " + esc(cfg.address) : ""}${cfg.gateway ? " · gw " + esc(cfg.gateway) : ""}` : '<span class="muted">не описан</span>'}</td>
+                <td class="mono">${cfg ? `${esc(cfg.method)}${cfg.address ? " · " + esc(cfg.address) : ""}${cfg.gateway ? " · gw " + esc(cfg.gateway) : ""}` : '<span class="muted">не описан</span>'}
+                  ${cfg && cfg.extra_addresses && cfg.extra_addresses.length ? `<div class="muted small">+${cfg.extra_addresses.length} доп. IP: ${esc(cfg.extra_addresses.map((a) => a.address).join(", "))}</div>` : ""}</td>
                 <td class="mono">${esc(i.mac || "—")}</td>
                 <td>
                   <div class="row">
                     <button class="btn btn-sm" data-edit="${esc(i.name)}" type="button">Настроить</button>
+                    ${cfg ? `<button class="btn btn-sm" data-addr="${esc(i.name)}" type="button">Дополнительные IP</button>` : ""}
                     ${cfg ? `<button class="btn btn-sm" data-apply="${esc(i.name)}" type="button">Применить</button>` : ""}
                     <button class="btn btn-sm btn-ghost" data-label="${esc(i.name)}" type="button" title="Задать название (WAN, LAN…)">✎ Название</button>
                   </div>
@@ -540,6 +542,14 @@ async function renderInterfaces() {
 
   $("#iface-add").addEventListener("click", () => {
     openIfaceModal({ family: "inet", method: "static", auto: true, dns: [], extra: [] }, false);
+  });
+
+  $$("[data-addr]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const name = btn.getAttribute("data-addr");
+      const iface = data.interfaces.find((i) => i.name === name);
+      openExtraIpsModal(iface.config || { name, family: "inet", method: "static" }, name, null);
+    });
   });
 
   $$("[data-label]").forEach((btn) => {
@@ -631,9 +641,18 @@ function openIfaceModal(cfg, exists) {
   openModal(exists ? `Интерфейс ${name}` : "Новая конфигурация интерфейса", body, [
     { label: "Отмена", onClick: closeModal },
     {
+      label: "Дополнительные IP-адреса",
+      onClick: (root) => {
+        const form = readIfaceForm(root, name, cfg);
+        form.extra_addresses = cfg.extra_addresses || [];
+        closeModal();
+        openExtraIpsModal(form, form.name || name, (merged) => openIfaceModal(merged, exists));
+      },
+    },
+    {
       label: "Сохранить",
       onClick: async (root) => {
-        const form = readIfaceForm(root, name);
+        const form = readIfaceForm(root, name, cfg);
         if (!form.name) { toast("Укажите имя интерфейса", "err"); return; }
         try {
           await api(`/api/interfaces/${encodeURIComponent(form.name)}`, { method: "PUT", body: form });
@@ -649,7 +668,7 @@ function openIfaceModal(cfg, exists) {
       label: "Сохранить и применить",
       primary: true,
       onClick: async (root) => {
-        const form = readIfaceForm(root, name);
+        const form = readIfaceForm(root, name, cfg);
         if (!form.name) { toast("Укажите имя интерфейса", "err"); return; }
         confirmDialog("Применение настроек",
           `Перезапустить интерфейс ${form.name}? Соединение с сервером может прерваться. Если работа не будет подтверждена, настройки автоматически вернутся в исходное состояние.`,
@@ -673,7 +692,81 @@ function openIfaceModal(cfg, exists) {
   ]);
 }
 
-function readIfaceForm(body, name) {
+// Редактор дополнительных IP-адресов: список ip/префикс, шлюз, комментарий.
+function openExtraIpsModal(cfg, name, onBack) {
+  const rowHtml = (a) => `
+    <div class="addr-row extra-ip-row" style="grid-template-columns: 1.2fr 1fr 1.3fr auto; margin-bottom:10px">
+      <input class="x-ip" placeholder="IP-адрес/префикс (10.0.0.5/24)" value="${esc(a.address || "")}">
+      <input class="x-gw" placeholder="Шлюз (необязательно)" value="${esc(a.gateway || "")}">
+      <input class="x-comment" placeholder="Комментарий" value="${esc(a.comment || "")}">
+      <button class="btn btn-sm btn-danger x-del" type="button" title="Удалить адрес">✕</button>
+    </div>`;
+
+  const body = el(`<div>
+    <p class="muted small">Каждый адрес добавляется к интерфейсу при его поднятии. Если указан шлюз, добавляется маршрут сети этого адреса через него.</p>
+    <div id="x-list">${(cfg.extra_addresses || []).map(rowHtml).join("")}</div>
+    <button class="btn btn-sm" id="x-add" type="button">Добавить адрес</button>
+  </div>`);
+
+  body.addEventListener("click", (e) => {
+    if (e.target.closest("#x-add")) {
+      $("#x-list", body).insertAdjacentHTML("beforeend", rowHtml({}));
+    }
+    const del = e.target.closest(".x-del");
+    if (del) del.closest(".extra-ip-row").remove();
+  });
+
+  const collect = () => $$(".extra-ip-row", body).map((row) => ({
+    address: $(".x-ip", row).value.trim(),
+    gateway: $(".x-gw", row).value.trim(),
+    comment: $(".x-comment", row).value.trim(),
+  })).filter((a) => a.address);
+
+  const payload = () => Object.assign({}, cfg, {
+    name,
+    extra_addresses: collect(),
+  });
+
+  const save = async (apply) => {
+    const bodyData = payload();
+    try {
+      const url = `/api/interfaces/${encodeURIComponent(name)}` + (apply ? "/apply" : "");
+      const res = await api(url, {
+        method: apply ? "POST" : "PUT",
+        body: bodyData,
+      });
+      closeModal();
+      if (apply) {
+        afterApply(res);
+        toast("Настройки применены");
+      } else {
+        toast("Дополнительные адреса сохранены (не применены)");
+      }
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  };
+
+  const actions = [];
+  if (onBack) {
+    actions.push({
+      label: "Назад",
+      onClick: () => {
+        const merged = payload();
+        closeModal();
+        onBack(merged);
+      },
+    });
+  }
+  actions.push({ label: "Отмена", onClick: closeModal });
+  actions.push({ label: "Сохранить", onClick: () => save(false) });
+  actions.push({ label: "Сохранить и применить", primary: true, onClick: () => save(true) });
+
+  openModal(`Дополнительные IP-адреса: ${ifaceTitle(name)}`, body, actions);
+}
+
+function readIfaceForm(body, name, cfg) {
   const extras = $("#f-extra", body).value
     .split("\n")
     .map((l) => l.trim())
@@ -694,6 +787,8 @@ function readIfaceForm(body, name) {
     gateway: $("#f-gateway", body).value.trim(),
     dns: $("#f-dns", body).value.split(/[\s,]+/).filter(Boolean),
     extra: extras,
+    // Дополнительные адреса редактируются отдельной формой и сохраняются.
+    extra_addresses: (cfg && cfg.extra_addresses) || [],
   };
 }
 
