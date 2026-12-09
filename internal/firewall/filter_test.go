@@ -342,3 +342,40 @@ func TestDefaultFilterNormalized(t *testing.T) {
 		t.Errorf("политики по умолчанию неверны: %+v", st.Filter)
 	}
 }
+
+func TestPortOperatorNormalization(t *testing.T) {
+	// Порт задан при операторе «Любой» — нормализуется в «Равен».
+	r := validRule()
+	r.DstPortOp = PortAny
+	r.DstPortFrom = 666
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if r.DstPortOp != PortEq || r.DstPortFrom != 666 {
+		t.Errorf("нормализация eq: %+v", r)
+	}
+
+	// Диапазон при операторе «Любой».
+	r2 := validRule()
+	r2.DstPortOp = PortAny
+	r2.DstPortFrom = 1000
+	r2.DstPortTo = 2000
+	if err := r2.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if r2.DstPortOp != PortRange {
+		t.Errorf("нормализация range: %+v", r2)
+	}
+
+	// Пустое значение для «Равен» берётся из второго поля.
+	r3 := validRule()
+	r3.DstPortOp = PortEq
+	r3.DstPortFrom = 0
+	r3.DstPortTo = 443
+	if err := r3.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if r3.DstPortFrom != 443 {
+		t.Errorf("eq с пустым первым полем: %+v", r3)
+	}
+}

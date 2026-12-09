@@ -1468,9 +1468,16 @@ function protoText(r) {
   }
   if (r.dst_port_op && r.dst_port_op !== "any") {
     parts.push("порт назн. " + portOpText(r.dst_port_op, r.dst_port_from, r.dst_port_to));
+  } else if (r.dst_port_from || r.dst_port_to) {
+    // Порт задан при операторе «Любой» (старые данные) — показываем значение.
+    const useRange = r.dst_port_to && r.dst_port_to !== r.dst_port_from;
+    parts.push(`порт назн. ${portOpText(useRange ? "range" : "eq", r.dst_port_from, r.dst_port_to)}`);
   }
   if (r.src_port_op && r.src_port_op !== "any") {
     parts.push("порт ист. " + portOpText(r.src_port_op, r.src_port_from, r.src_port_to));
+  } else if (r.src_port_from || r.src_port_to) {
+    const useRange = r.src_port_to && r.src_port_to !== r.src_port_from;
+    parts.push(`порт ист. ${portOpText(useRange ? "range" : "eq", r.src_port_from, r.src_port_to)}`);
   }
   return parts.join(", ");
 }
@@ -1678,7 +1685,35 @@ function openRuleModal(rule, names, onSave) {
 
   body.addEventListener("change", sync);
   body.addEventListener("input", (e) => {
-    if (e.target.id === "r-src-ip" || e.target.id === "r-dst-ip") sync();
+    if (e.target.id === "r-src-ip" || e.target.id === "r-dst-ip") {
+      sync();
+      return;
+    }
+    // Ввод порта сам по себе означает «Равен» (и наоборот — очистка
+    // возвращает «Любой»): пользователь не должен вспоминать про селект.
+    if (e.target.id === "r-dport-1" || e.target.id === "r-sport-1") {
+      const prefix = e.target.id.startsWith("r-sport") ? "r-sport" : "r-dport";
+      const opSel = $(`#${prefix}-op`, body);
+      const value = e.target.value.trim();
+      if (value && opSel.value === "any") {
+        opSel.value = "eq";
+        sync();
+      } else if (!value && opSel.value === "eq") {
+        opSel.value = "any";
+        sync();
+      }
+      return;
+    }
+    if (e.target.id === "r-dport-2" || e.target.id === "r-sport-2") {
+      const prefix = e.target.id.startsWith("r-sport") ? "r-sport" : "r-dport";
+      const opSel = $(`#${prefix}-op`, body);
+      if (e.target.value.trim() && opSel.value !== "range") {
+        opSel.value = "range";
+        sync();
+      }
+      return;
+    }
+    sync();
   });
 
   openModal(isNew ? "Новое правило" : `Правило «${r.name}»`, body, [

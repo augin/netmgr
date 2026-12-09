@@ -185,6 +185,29 @@ func (r *FilterRule) Validate() error {
 		r.DstPortOp = PortAny
 	}
 
+	// Нормализация: заданный порт при операторе «Любой» — это «Равен»
+	// (форма: пользователь вводит порт, ожидая его применения).
+	if r.SrcPortOp == PortAny && (r.SrcPortFrom > 0 || r.SrcPortTo > 0) {
+		if r.SrcPortTo > r.SrcPortFrom && r.SrcPortTo > 0 {
+			r.SrcPortOp = PortRange
+		} else {
+			r.SrcPortOp = PortEq
+		}
+	}
+	if r.DstPortOp == PortAny && (r.DstPortFrom > 0 || r.DstPortTo > 0) {
+		if r.DstPortTo > r.DstPortFrom && r.DstPortTo > 0 {
+			r.DstPortOp = PortRange
+		} else {
+			r.DstPortOp = PortEq
+		}
+	}
+	if r.SrcPortOp == PortEq && r.SrcPortFrom == 0 && r.SrcPortTo > 0 {
+		r.SrcPortFrom = r.SrcPortTo
+	}
+	if r.DstPortOp == PortEq && r.DstPortFrom == 0 && r.DstPortTo > 0 {
+		r.DstPortFrom = r.DstPortTo
+	}
+
 	if strings.TrimSpace(r.Name) == "" {
 		return fmt.Errorf("не задано имя")
 	}
