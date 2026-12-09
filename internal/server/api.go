@@ -424,6 +424,9 @@ func (s *Server) handleInterfaceSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Метод настройки необязателен: подбираем из прежней конфигурации,
+	// чтобы он оказался заполнен и в файле, и в журнале аудита.
+	file.ResolveMethod(&cfg)
 	if err := file.Set(cfg); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

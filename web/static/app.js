@@ -459,8 +459,12 @@ function sel(id, label, value, options, opts = {}) {
   const help = opts.help ? `<div class="help">${esc(opts.help)}</div>` : "";
   const cls = "field" + (opts.wide ? " wide" : "");
   const items = options.map((o) => {
-    const v = Array.isArray(o) ? o[0] : o.value;
-    const l = Array.isArray(o) ? o[1] : o.label;
+    // Опция — пара [значение, подпись], объект {value, label}
+    // или простая строка (тогда она и значение, и подпись).
+    const pair = Array.isArray(o);
+    const obj = !pair && o !== null && typeof o === "object";
+    const v = pair ? o[0] : obj ? o.value : o;
+    const l = pair ? o[1] : obj ? o.label : o;
     return `<option value="${esc(v)}" ${String(v) === String(value) ? "selected" : ""}>${esc(l)}</option>`;
   }).join("");
   return `<div class="${cls}">
@@ -991,8 +995,7 @@ function openIfaceModal(cfg, exists) {
     <div class="form-grid">
       ${fld("f-name", "Имя интерфейса", cfg.name || "", { disabled: exists, help: exists ? "" : "Например: eth0, ens224" })}
       ${sel("f-family", "Семейство протоколов", cfg.family === "inet6" ? "inet6" : "inet", [["inet", "inet (IPv4)"], ["inet6", "inet6 (IPv6)"]])}
-      ${sel("f-method", "Метод настройки", cfg.method || "static", ["static", "dhcp", "manual", "loopback"])}
-      ${fld("f-address", "Адрес и префикс (CIDR)", cfg.address || "", { help: "Например: 192.0.2.10/24" })}
+      ${fld("f-address", "Адрес и префикс (CIDR)", cfg.address || "", { help: "Например: 192.0.2.10/24. Пусто — адрес по DHCP" })}
       ${fld("f-gateway", "Шлюз по умолчанию", cfg.gateway || "")}
       ${fld("f-dns", "DNS-серверы", (cfg.dns || []).join(" "), { help: "Через пробел: 1.1.1.1 8.8.8.8" })}
     </div>
@@ -1143,13 +1146,25 @@ function readIfaceForm(body, name, cfg) {
       return { key: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() };
     });
 
+  const address = $("#f-address", body).value.trim();
+
+  // Метод настройки (interfaces(5)) в форме не показывается — он
+  // подбирается сам: адрес задан — static, иначе прежний не-static
+  // метод (manual, dhcp, ppp, loopback) или dhcp для новой записи.
+  let method = "dhcp";
+  if (cfg && ["manual", "loopback", "ppp"].includes(cfg.method)) {
+    method = cfg.method;
+  } else if (address) {
+    method = "static";
+  }
+
   return {
     name: ($("#f-name", body).value || name || "").trim(),
     family: $("#f-family", body).value,
-    method: $("#f-method", body).value,
+    method,
     auto: $("#f-auto", body).checked,
     allow_hotplug: $("#f-hotplug", body).checked,
-    address: $("#f-address", body).value.trim(),
+    address,
     gateway: $("#f-gateway", body).value.trim(),
     dns: $("#f-dns", body).value.split(/[\s,]+/).filter(Boolean),
     extra: extras,

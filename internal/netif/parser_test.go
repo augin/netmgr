@@ -326,3 +326,55 @@ func TestRoundTripIdempotent(t *testing.T) {
 		t.Errorf("рендер не идемпотентен:\n--- первый:\n%s\n--- второй:\n%s", rendered, f2.Render())
 	}
 }
+
+func TestDeriveMethod(t *testing.T) {
+	// Метод не задан: адрес есть — static, нет — dhcp.
+	cfg := IfaceConfig{Name: "eth0", Address: "192.0.2.1/24"}
+	DeriveMethod(&cfg)
+	if cfg.Method != "static" {
+		t.Errorf("с адресом ожидался static, получено %q", cfg.Method)
+	}
+
+	cfg2 := IfaceConfig{Name: "eth1"}
+	DeriveMethod(&cfg2)
+	if cfg2.Method != "dhcp" {
+		t.Errorf("без адреса ожидался dhcp, получено %q", cfg2.Method)
+	}
+
+	// Явно заданный метод не меняется.
+	cfg3 := IfaceConfig{Name: "eth2", Method: "manual", Address: "192.0.2.2/24"}
+	DeriveMethod(&cfg3)
+	if cfg3.Method != "manual" {
+		t.Errorf("явный метод изменён: %q", cfg3.Method)
+	}
+}
+
+func TestFileSetMethodResolution(t *testing.T) {
+	f, err := Parse([]byte("iface eth0 inet manual\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Пустой метод берётся из прежней конфигурации.
+	if err := f.Set(IfaceConfig{Name: "eth0", Family: "inet"}); err != nil {
+		t.Fatalf("Set с пустым методом: %v", err)
+	}
+	if s := f.Get("eth0", "inet"); s.Method != "manual" {
+		t.Errorf("прежний метод не сохранён: %q", s.Method)
+	}
+
+	// Новый интерфейс: подбор по адресу.
+	if err := f.Set(IfaceConfig{Name: "eth9", Family: "inet", Address: "192.0.2.9/24"}); err != nil {
+		t.Fatalf("Set нового интерфейса: %v", err)
+	}
+	if s := f.Get("eth9", "inet"); s.Method != "static" {
+		t.Errorf("новый с адресом: ожидался static, получено %q", s.Method)
+	}
+
+	if err := f.Set(IfaceConfig{Name: "eth8", Family: "inet"}); err != nil {
+		t.Fatalf("Set без адреса: %v", err)
+	}
+	if s := f.Get("eth8", "inet"); s.Method != "dhcp" {
+		t.Errorf("новый без адреса: ожидался dhcp, получено %q", s.Method)
+	}
+}

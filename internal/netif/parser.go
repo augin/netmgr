@@ -259,7 +259,9 @@ func (f *File) Get(name, family string) *Stanza {
 }
 
 // Set добавляет или заменяет stanz по конфигурации.
+// Пустой метод настройки не является ошибкой: он подбирается автоматически.
 func (f *File) Set(cfg IfaceConfig) error {
+	f.ResolveMethod(&cfg)
 	if err := ValidateConfig(cfg); err != nil {
 		return err
 	}
@@ -519,6 +521,33 @@ func (e ExtraAddress) options(iface string) []Option {
 		}
 	}
 	return out
+}
+
+// DeriveMethod подбирает метод настройки, когда он не задан явно.
+// Метод — деталь формата interfaces(5), поле не является обязательным:
+// адрес есть — static, адреса нет — dhcp.
+func DeriveMethod(cfg *IfaceConfig) {
+	if cfg.Method != "" {
+		return
+	}
+	if cfg.Address != "" {
+		cfg.Method = "static"
+		return
+	}
+	cfg.Method = "dhcp"
+}
+
+// ResolveMethod заполняет пустой метод настройки: сначала прежним
+// значением из файла (если интерфейс уже описан), иначе подбором.
+func (f *File) ResolveMethod(cfg *IfaceConfig) {
+	if cfg.Method != "" {
+		return
+	}
+	if old := f.Get(cfg.Name, cfg.Family); old != nil && old.Method != "" {
+		cfg.Method = old.Method
+		return
+	}
+	DeriveMethod(cfg)
 }
 
 // ValidateConfig проверяет конфигурацию интерфейса перед записью.

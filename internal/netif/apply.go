@@ -57,6 +57,7 @@ func (a *Applier) Backup(orig []byte) string {
 
 // Set применяет конфигурацию интерфейса и планирует автоскат.
 func (a *Applier) Set(cfg IfaceConfig) (*ApplyResult, error) {
+	DeriveMethod(&cfg)
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
