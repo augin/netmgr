@@ -125,6 +125,14 @@ func List() []Addon {
 			Packages:    []string{"qrencode"},
 			Binaries:    []string{"qrencode"},
 		},
+		{
+			ID:          "resolvconf",
+			Name:        "resolvconf",
+			Description: "DNS в туннелях: строка DNS= в конфигурации wg-quick требует утилиту resolvconf (пакет openresolv). Без неё DNS-серверы туннеля пропускаются",
+			Method:      MethodAPT,
+			Packages:    []string{"openresolv"},
+			Binaries:    []string{"resolvconf"},
+		},
 	}
 }
 
