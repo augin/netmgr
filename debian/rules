@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+
+# Сборка без сети: модулей Go у проекта нет.
+export GOTOOLCHAIN = local
+export GOFLAGS = -trimpath
+export GOCACHE = $(CURDIR)/.gocache
+export HOME = $(CURDIR)/.home
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	go build -ldflags "-s -w" -o bin/netmgr ./cmd/netmgr
+
+override_dh_auto_test:
+	go test ./...
+
+override_dh_auto_install:
+	install -D -m 0755 bin/netmgr debian/netmgr/usr/bin/netmgr
+
+override_dh_auto_clean:
+	rm -rf bin .gocache .home

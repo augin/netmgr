@@ -1,0 +1,160 @@
+// Package firewall: NAT, проброс портов и правила nftables.
+package firewall
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// PortForward — правило проброса порта (DNAT).
+type PortForward struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Enabled      bool      `json:"enabled"`
+	Protocol     string    `json:"protocol"`  // tcp | udp
+	Interface    string    `json:"interface"` // входящий интерфейс ("" — любой)
+	ExternalPort int       `json:"external_port"`
+	TargetIP     string    `json:"target_ip"`
+	TargetPort   int       `json:"target_port"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// State — сохраняемое состояние файрвола.
+type State struct {
+	Forwarding    bool          `json:"forwarding"`
+	NATEnabled    bool          `json:"nat_enabled"`
+	NATInterfaces []string      `json:"nat_interfaces"`
+	PortForwards  []PortForward `json:"port_forwards"`
+}
+
+var ifNameRe = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)
+
+// LoadState читает состояние из файла; отсутствующий файл — пустое состояние.
+func LoadState(path string) (*State, error) {
+	st := &State{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return st, nil
+		}
+		return nil, fmt.Errorf("чтение состояния: %w", err)
+	}
+	if err := json.Unmarshal(data, st); err != nil {
+		return nil, fmt.Errorf("разбор состояния %s: %w", path, err)
+	}
+	return st, nil
+}
+
+// SaveState записывает состояние в файл с правами 0600.
+func SaveState(path string, st *State) error {
+	if err := os.MkdirAll(dirOf(path), 0755); err != nil {
+		return fmt.Errorf("создание каталога состояния: %w", err)
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return fmt.Errorf("запись состояния: %w", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+func dirOf(path string) string {
+	if i := strings.LastIndex(path, "/"); i > 0 {
+		return path[:i]
+	}
+	return "."
+}
+
+// Validate проверяет правило проброса порта.
+func (p *PortForward) Validate() error {
+	if strings.TrimSpace(p.Name) == "" {
+		return fmt.Errorf("не задано имя правила")
+	}
+	if len(p.Name) > 64 {
+		return fmt.Errorf("слишком длинное имя правила")
+	}
+	switch p.Protocol {
+	case "tcp", "udp":
+	default:
+		return fmt.Errorf("протокол должен быть tcp или udp")
+	}
+	if p.ExternalPort < 1 || p.ExternalPort > 65535 {
+		return fmt.Errorf("внешний порт должен быть в диапазоне 1–65535")
+	}
+	if p.TargetPort < 1 || p.TargetPort > 65535 {
+		return fmt.Errorf("внутренний порт должен быть в диапазоне 1–65535")
+	}
+	ip := net.ParseIP(p.TargetIP)
+	if ip == nil || ip.To4() == nil {
+		return fmt.Errorf("некорректный целевой адрес IPv4: %q", p.TargetIP)
+	}
+	if p.Interface != "" && !ifNameRe.MatchString(p.Interface) {
+		return fmt.Errorf("недопустимое имя интерфейса: %q", p.Interface)
+	}
+	if strings.ContainsAny(p.Name, "\n\r\"") {
+		return fmt.Errorf("имя правила содержит недопустимые символы")
+	}
+	return nil
+}
+
+// CheckConflicts проверяет пересечение правил по протоколу/порту/интерфейсу.
+func (s *State) CheckConflicts(p PortForward) error {
+	for _, other := range s.PortForwards {
+		if other.ID == p.ID || !other.Enabled || !p.Enabled {
+			continue
+		}
+		if other.Protocol == p.Protocol && other.ExternalPort == p.ExternalPort && other.Interface == p.Interface {
+			return fmt.Errorf("порт %s/%d уже проброшен правилом «%s»",
+				p.Protocol, p.ExternalPort, other.Name)
+		}
+	}
+	return nil
+}
+
+// Find возвращает правило по идентификатору.
+func (s *State) Find(id string) *PortForward {
+	for i := range s.PortForwards {
+		if s.PortForwards[i].ID == id {
+			return &s.PortForwards[i]
+		}
+	}
+	return nil
+}
+
+// Delete удаляет правило; возвращает false, если правило не найдено.
+func (s *State) Delete(id string) bool {
+	for i := range s.PortForwards {
+		if s.PortForwards[i].ID == id {
+			s.PortForwards = append(s.PortForwards[:i], s.PortForwards[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateNAT проверяет список интерфейсов для маскарада.
+func ValidateNAT(enabled bool, interfaces []string) error {
+	for _, name := range interfaces {
+		if !ifNameRe.MatchString(name) {
+			return fmt.Errorf("недопустимое имя интерфейса: %q", name)
+		}
+	}
+	if enabled && len(interfaces) == 0 {
+		return fmt.Errorf("для NAT нужно выбрать хотя бы один интерфейс")
+	}
+	return nil
+}
+
+// NewPortForwardID создаёт идентификатор правила.
+func NewPortForwardID() string {
+	return fmt.Sprintf("pf-%d", time.Now().UnixNano()%1_000_000_000)
+}

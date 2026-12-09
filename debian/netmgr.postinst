@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+echo ""
+echo "netmgr установлен и запущен (systemd: netmgr.service)."
+echo ""
+echo "При первом запуске генерируется пароль администратора, он находится"
+echo "в журнале службы:"
+echo "    journalctl -u netmgr | grep -A2 'ПАРОЛЬ'"
+echo ""
+echo "Панель:        https://<адрес-сервера>/ (порт 80 перенаправляется на HTTPS)"
+echo "Смена пароля:  netmgr passwd"
+echo "Конфигурация:  /etc/netmgr/config.json"
+echo ""
+
+exit 0

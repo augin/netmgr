@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>netmgr — управление сетью</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="#/overview">
+        <span class="brand-mark">net</span>mgr
+      </a>
+      <nav class="nav" id="nav">
+        <a href="#/overview">Обзор</a>
+        <a href="#/interfaces">Интерфейсы</a>
+        <a href="#/firewall">NAT и проброс</a>
+        <a href="#/log">Журнал</a>
+        <a href="#/password">Пароль</a>
+      </nav>
+      <div class="userbox" id="userbox">
+        <span class="user" id="username"></span>
+        <button class="btn btn-ghost" id="logout-btn" type="button">Выход</button>
+      </div>
+    </header>
+
+    <main class="view" id="view"></main>
+
+    <footer class="footer">
+      <span>netmgr — панель управления сетью Debian</span>
+      <span id="footer-version"></span>
+    </footer>
+  </div>
+
+  <div class="modal-backdrop hidden" id="modal">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h3 id="modal-title"></h3>
+        <button class="btn btn-ghost" id="modal-close" type="button" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-foot" id="modal-foot"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

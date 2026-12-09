@@ -1,0 +1,7 @@
+netmgr (1.0.0-1) unstable; urgency=medium
+
+  * Initial release.
+  * Web panel for managing network interfaces, routing, NAT and
+    port forwarding on Debian (nftables, ifupdown).
+
+ -- augin <augin@users.noreply.github.com>  Wed, 09 Dec 2026 14:51:40 +0300

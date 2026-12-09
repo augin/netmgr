@@ -1,0 +1,32 @@
+[Unit]
+Description=netmgr — веб-панель управления сетью (интерфейсы, NAT, проброс портов)
+Documentation=man:netmgr(1) file:///usr/share/doc/netmgr/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/netmgr serve -config /etc/netmgr/config.json
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+# Служба управляет сетевой конфигурацией — требуется root.
+User=root
+Group=root
+WorkingDirectory=/var/lib/netmgr
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=netmgr
+
+# Мягкая изоляция: полная изоляция невозможна, так как служба
+# изменяет /etc/network/interfaces, sysctl и правила nftables.
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

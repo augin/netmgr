@@ -1,0 +1,21 @@
+# Сборочные артефакты Go
+/bin/
+/.gocache/
+/.home/
+
+# Артефакты сборки deb-пакета
+/debian/.debhelper/
+/debian/debhelper-build-stamp
+/debian/files
+/debian/netmgr/
+/debian/*.substvars
+/debian/*.debhelper
+/debian/*.debhelper.log
+/*.buildinfo
+/*.changes
+/*.deb
+*.build
+
+# Редакторы
+*.swp
+.DS_Store

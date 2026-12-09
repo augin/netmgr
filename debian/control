@@ -1,0 +1,27 @@
+Source: netmgr
+Section: admin
+Priority: optional
+Maintainer: augin <augin@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), golang-go (>= 1.24)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/augin/netmgr
+
+Package: netmgr
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}, nftables, ifupdown, iproute2
+Description: web panel for managing networking on Debian
+ Web interface for configuring network interfaces, routing, NAT and
+ port forwarding on Debian systems.
+ .
+ Features:
+  * authentication required for all operations (sessions, CSRF, login
+    rate limiting);
+  * HTTPS on ports 80 and 443 (HTTP redirects to HTTPS) with an
+    automatically generated TLS certificate;
+  * editing /etc/network/interfaces with a safety net: applied changes
+    are automatically rolled back unless the administrator confirms
+    them in time;
+  * NAT masquerade and port forwarding via nftables (table inet netmgr);
+  * toggling IP forwarding with persistence across reboots;
+  * audit log of all configuration changes.

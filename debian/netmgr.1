@@ -1,0 +1,81 @@
+.TH NETMGR 1 "December 2026" "netmgr 1.0.0" "User Commands"
+.SH NAME
+netmgr \- web panel for managing networking on Debian
+.SH SYNOPSIS
+.B netmgr
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+.B netmgr
+is a web panel for managing network interfaces, routing, NAT and port
+forwarding on Debian systems. It edits
+.IR /etc/network/interfaces ,
+maintains nftables rules in its own table
+.B inet netmgr
+and runs an HTTPS web interface on ports 80 and 443.
+.PP
+All operations require authentication. Applied interface changes are
+rolled back automatically unless confirmed by the administrator in time.
+.SH COMMANDS
+.TP
+.B serve [\fB\-config\fR PATH]
+Run the web service. The configuration file is created on first start
+with a randomly generated administrator password, which is printed to
+the journal. Default PATH is
+.IR /etc/netmgr/config.json .
+.TP
+.B passwd [\fB\-config\fR PATH] [\fB\-password\fR PASS]
+Change the administrator password. If
+.B \-password
+is not given, the password is read from stdin (without echo when run on
+a terminal).
+.TP
+.B hash [PASSWORD]
+Print a PBKDF2-SHA256 password hash. The password may also be read from
+stdin.
+.TP
+.B print\-rules [\fB\-config\fR PATH]
+Print the generated nftables ruleset for the saved firewall state.
+.TP
+.B version
+Print the version.
+.SH FILES
+.TP
+.I /etc/netmgr/config.json
+Service configuration (mode 0600): listen addresses, TLS certificate
+paths, administrator credentials, paths to state files.
+.TP
+.I /etc/netmgr/tls/
+Automatically generated self-signed TLS certificate and key.
+.TP
+.I /etc/network/interfaces
+Network interface configuration managed by the panel.
+.TP
+.I /var/lib/netmgr/state.json
+Firewall state: NAT settings and port forwarding rules.
+.TP
+.I /var/lib/netmgr/backups/
+Timestamped backups of
+.IR /etc/network/interfaces ,
+taken before every change.
+.TP
+.I /var/lib/netmgr/netmgr.nft
+Last generated nftables ruleset.
+.TP
+.I /var/log/netmgr/audit.log
+Audit log of configuration changes.
+.TP
+.I /etc/sysctl.d/90-netmgr.conf
+Persisted IP forwarding setting.
+.SH SECURITY
+Passwords are stored as PBKDF2-SHA256 hashes (600000 iterations, random
+salt). Sessions use HttpOnly/Secure/SameSite=Strict cookies and CSRF
+tokens. Failed logins are rate limited per source address. The web
+interface uses strict security headers and TLS 1.2 or newer.
+.SH SEE ALSO
+.BR interfaces (5),
+.BR nft (8),
+.BR sysctl.d (5),
+.BR systemd.service (5)
+.SH AUTHOR
+augin

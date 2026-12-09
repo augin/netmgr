@@ -1,0 +1,339 @@
+// Package server: HTTP(S) интерфейс netmgr.
+package server
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"netmgr/internal/audit"
+	"netmgr/internal/auth"
+	"netmgr/internal/config"
+	"netmgr/internal/firewall"
+	"netmgr/internal/netif"
+	"netmgr/internal/sysctlx"
+	"netmgr/internal/tlscert"
+)
+
+// Server — HTTP-служба панели управления.
+type Server struct {
+	cfgPath  string
+	cfg      *config.Config
+	sessions *auth.Manager
+	live     *netif.Live
+	applier  *netif.Applier
+	fw       *firewall.Engine
+	audit    *audit.Logger
+	started  time.Time
+
+	mu    sync.Mutex
+	state *firewall.State
+}
+
+// Version — версия приложения (устанавливается из main).
+var Version = "dev"
+
+// New создаёт сервер.
+func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audit.Logger) *Server {
+	s := &Server{
+		cfgPath:  cfgPath,
+		cfg:      cfg,
+		sessions: auth.NewManager(time.Duration(cfg.SessionTTLHours) * time.Hour),
+		live:     &netif.Live{IPBinary: cfg.IPBinary},
+		applier: &netif.Applier{
+			InterfacesFile: cfg.InterfacesFile,
+			BackupDir:      cfg.BackupDir,
+			RevertSeconds:  cfg.RevertSeconds,
+			IPBinary:       cfg.IPBinary,
+		},
+		fw: &firewall.Engine{
+			NFTBinary: cfg.NFTBinary,
+			RulesFile: cfg.RulesFile,
+		},
+		audit:   logger,
+		state:   state,
+		started: time.Now(),
+	}
+	s.sessions.SetCredentials(cfg.Username, cfg.PasswordHash)
+	s.applier.OnChange = func(action, detail string) {
+		s.audit.Log("system", "-", action, detail)
+	}
+	return s
+}
+
+// Run запускает HTTP- и HTTPS-слушатели и дожидается сигнала завершения.
+func (s *Server) Run() error {
+	if err := s.cfg.EnsureDirs(); err != nil {
+		return err
+	}
+	handler := s.Handler()
+
+	errCh := make(chan error, 2)
+	var httpSrv, httpsSrv *http.Server
+
+	if s.cfg.ListenHTTP != "" {
+		httpSrv = &http.Server{
+			Addr:              s.cfg.ListenHTTP,
+			Handler:           s.redirectToHTTPS(),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() {
+			log.Printf("HTTP-слушатель %s (редирект на HTTPS)", s.cfg.ListenHTTP)
+			if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				errCh <- fmt.Errorf("http: %w", err)
+			}
+		}()
+	}
+
+	if s.cfg.ListenHTTPS != "" {
+		if err := tlscert.Ensure(s.cfg.TLSCert, s.cfg.TLSKey); err != nil {
+			return err
+		}
+		httpsSrv = &http.Server{
+			Addr:              s.cfg.ListenHTTPS,
+			Handler:           handler,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       60 * time.Second,
+			WriteTimeout:      60 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			TLSConfig: &tls.Config{
+				MinVersion: tls.VersionTLS12,
+			},
+		}
+		go func() {
+			log.Printf("HTTPS-слушатель %s", s.cfg.ListenHTTPS)
+			if err := httpsSrv.ListenAndServeTLS(s.cfg.TLSCert, s.cfg.TLSKey); err != nil && err != http.ErrServerClosed {
+				errCh <- fmt.Errorf("https: %w", err)
+			}
+		}()
+	}
+
+	stop := make(chan struct{})
+	go s.sessions.PurgePeriodically(stop)
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case err := <-errCh:
+		close(stop)
+		return err
+	case sig := <-sigCh:
+		log.Printf("получен сигнал %s, завершение работы", sig)
+	}
+
+	close(stop)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if httpSrv != nil {
+		_ = httpSrv.Shutdown(ctx)
+	}
+	if httpsSrv != nil {
+		_ = httpsSrv.Shutdown(ctx)
+	}
+	return nil
+}
+
+// Handler собирает маршруты и middleware.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Статика и страница входа доступны без авторизации.
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(StaticFiles()))))
+	mux.HandleFunc("GET /{$}", s.handleIndex)
+	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// API: вход.
+	mux.HandleFunc("POST /api/login", s.handleLogin)
+
+	// API: требуется авторизация.
+	authed := func(h http.HandlerFunc) http.Handler { return s.requireAuth(h) }
+	mux.Handle("POST /api/logout", authed(s.handleLogout))
+	mux.Handle("GET /api/session", authed(s.handleSession))
+	mux.Handle("GET /api/overview", authed(s.handleOverview))
+	mux.Handle("GET /api/interfaces", authed(s.handleInterfaces))
+	mux.Handle("GET /api/interfaces/{name}", authed(s.handleInterfaceGet))
+	mux.Handle("PUT /api/interfaces/{name}", authed(s.handleInterfaceSave))
+	mux.Handle("DELETE /api/interfaces/{name}/{family}", authed(s.handleInterfaceDelete))
+	mux.Handle("POST /api/interfaces/{name}/apply", authed(s.handleInterfaceApply))
+	mux.Handle("POST /api/jobs/{id}/confirm", authed(s.handleJobConfirm))
+	mux.Handle("POST /api/jobs/{id}/revert", authed(s.handleJobRevert))
+	mux.Handle("GET /api/firewall", authed(s.handleFirewall))
+	mux.Handle("PUT /api/firewall/forwarding", authed(s.handleForwarding))
+	mux.Handle("PUT /api/firewall/nat", authed(s.handleNAT))
+	mux.Handle("GET /api/portforwards", authed(s.handlePortForwards))
+	mux.Handle("POST /api/portforwards", authed(s.handlePortForwardCreate))
+	mux.Handle("PUT /api/portforwards/{id}", authed(s.handlePortForwardUpdate))
+	mux.Handle("DELETE /api/portforwards/{id}", authed(s.handlePortForwardDelete))
+	mux.Handle("GET /api/nft", authed(s.handleNFT))
+	mux.Handle("POST /api/password", authed(s.handlePassword))
+	mux.Handle("GET /api/audit", authed(s.handleAudit))
+
+	var h http.Handler = mux
+	h = s.recoverPanic(h)
+	h = s.securityHeaders(h)
+	h = s.logRequests(h)
+	return h
+}
+
+// --- middleware ---
+
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "+
+				"connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
+		if r.TLS != nil {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) recoverPanic(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("паника при обработке %s: %v\n%s", r.URL.Path, rec, debug.Stack())
+				writeError(w, http.StatusInternalServerError, "внутренняя ошибка сервера")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		log.Printf("%s %s %s %s", auth.ClientIP(r), r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
+	})
+}
+
+// requireAuth пропускает только авторизованные запросы; для изменяющих
+// методов дополнительно проверяется CSRF-токен.
+func (s *Server) requireAuth(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, err := s.sessions.SessionFromRequest(r)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "требуется вход в систему")
+			return
+		}
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if err := auth.CheckCSRF(sess, r); err != nil {
+				writeError(w, http.StatusForbidden, "неверный CSRF-токен, обновите страницу")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// redirectToHTTPS перенаправляет HTTP-трафик на HTTPS.
+func (s *Server) redirectToHTTPS() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		_, httpsPort := hostPort(s.cfg.ListenHTTPS)
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			if httpsPort == "" || httpsPort == "443" {
+				host = h
+			} else {
+				host = net.JoinHostPort(h, httpsPort)
+			}
+		} else if httpsPort != "" && httpsPort != "443" {
+			host = net.JoinHostPort(host, httpsPort)
+		}
+		target := "https://" + host + r.URL.RequestURI()
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
+	})
+}
+
+func hostPort(addr string) (string, string) {
+	if strings.HasPrefix(addr, ":") {
+		return "", strings.TrimPrefix(addr, ":")
+	}
+	if h, p, err := net.SplitHostPort(addr); err == nil {
+		return h, p
+	}
+	return addr, ""
+}
+
+// --- вспомогательные функции ответов ---
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func decodeJSON(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("некорректный запрос: %w", err)
+	}
+	return nil
+}
+
+// --- обработчики страницы ---
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	data, err := StaticIndex()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "страница недоступна")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
+}
+
+// currentState возвращает текущее состояние файрвола (копию под блокировкой).
+func (s *Server) currentState() firewall.State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return *s.state
+}
+
+func (s *Server) applyState(st firewall.State) error {
+	if _, err := s.fw.Apply(&st); err != nil {
+		return err
+	}
+	if err := firewall.SaveState(s.cfg.StateFile, &st); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	*s.state = st
+	s.mu.Unlock()
+	return nil
+}
+
+// syncForwarding применяет состояние IP-форвардинга к системе.
+func (s *Server) syncForwarding(enabled bool) error {
+	return sysctlx.SetForwarding(enabled, s.cfg.SysctlFile)
+}
