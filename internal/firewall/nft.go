@@ -2,9 +2,9 @@ package firewall
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 )
 
@@ -132,7 +132,7 @@ func baseOutputRules() string {
 }
 
 // renderFilterRule формирует строку правила; пустая строка — правило
-// пропущено (некорректные порты не проходят валидацию заранее).
+// пропущено (некорректные значения не проходят валидацию заранее).
 func renderFilterRule(r FilterRule) string {
 	var parts []string
 
@@ -144,72 +144,114 @@ func renderFilterRule(r FilterRule) string {
 		parts = append(parts, fmt.Sprintf("%s %q", ifaceExpr, r.Interface))
 	}
 
-	family := ""
-	if r.SrcAddress != "" || r.DstAddress != "" {
-		family = "ip"
-		if f, err := addressFamily(firstNonEmpty(r.SrcAddress, r.DstAddress)); err == nil && f == "inet6" {
-			family = "ip6"
-		}
+	// Адреса источника и назначения.
+	family := addressMatchFamily(r)
+	if expr := addrExpr(family, "saddr", r.SrcType, r.SrcIP, r.SrcMask); expr != "" {
+		parts = append(parts, expr)
 	}
-	if r.SrcAddress != "" {
-		parts = append(parts, fmt.Sprintf("%s saddr %s", family, r.SrcAddress))
-	}
-	if r.DstAddress != "" {
-		parts = append(parts, fmt.Sprintf("%s daddr %s", family, r.DstAddress))
+	if expr := addrExpr(family, "daddr", r.DstType, r.DstIP, r.DstMask); expr != "" {
+		parts = append(parts, expr)
 	}
 
+	// Протокол и его параметры.
 	switch r.Protocol {
-	case "tcp", "udp":
-		if r.SrcPort != "" {
-			if expr, ok := portMatch(r.Protocol+" sport", r.SrcPort); ok {
+	case ProtoTCP, ProtoUDP:
+		if r.SrcPortOp != PortAny {
+			if expr, ok := portExpr(r.Protocol+" sport", r.SrcPortOp, r.SrcPortFrom, r.SrcPortTo); ok {
 				parts = append(parts, expr)
 			}
 		}
-		if r.DstPort != "" {
-			if expr, ok := portMatch(r.Protocol+" dport", r.DstPort); ok {
+		if r.DstPortOp != PortAny {
+			if expr, ok := portExpr(r.Protocol+" dport", r.DstPortOp, r.DstPortFrom, r.DstPortTo); ok {
 				parts = append(parts, expr)
 			}
 		}
-		if r.SrcPort == "" && r.DstPort == "" {
+		if r.SrcPortOp == PortAny && r.DstPortOp == PortAny {
 			parts = append(parts, r.Protocol)
 		}
-	case "icmp":
-		parts = append(parts, "meta l4proto icmp")
-	case "icmpv6":
-		parts = append(parts, "meta l4proto icmpv6")
+	case ProtoICMP:
+		parts = append(parts, icmpExpr("icmp", r)...)
+	case ProtoICMPv6:
+		parts = append(parts, icmpExpr("icmpv6", r)...)
+	case ProtoESP:
+		parts = append(parts, "meta l4proto esp")
+	case ProtoGRE:
+		parts = append(parts, "meta l4proto gre")
+	case ProtoIPIP:
+		parts = append(parts, "meta l4proto ipip")
+	case ProtoCustom:
+		parts = append(parts, fmt.Sprintf("meta l4proto %d", r.ProtocolCode))
 	}
 
 	return fmt.Sprintf("\t\t%s %s comment \"netmgr:rule:%s\"\n",
 		strings.Join(parts, " "), r.Action, r.ID)
 }
 
-// portMatch формирует выражение порта: `dport 80` или `dport { 80, 443, 8000-8010 }`.
-func portMatch(field, spec string) (string, bool) {
-	ports, err := ParsePorts(spec)
-	if err != nil || len(ports) == 0 {
-		return "", false
-	}
-	if len(ports) == 1 && ports[0].From == ports[0].To {
-		return fmt.Sprintf("%s %d", field, ports[0].From), true
-	}
-	items := make([]string, 0, len(ports))
-	for _, p := range ports {
-		if p.From == p.To {
-			items = append(items, strconv.Itoa(p.From))
-		} else {
-			items = append(items, fmt.Sprintf("%d-%d", p.From, p.To))
+// addressMatchFamily определяет семейство для выражений адресов.
+func addressMatchFamily(r FilterRule) string {
+	for _, ip := range []string{r.SrcIP, r.DstIP} {
+		if ip == "" {
+			continue
+		}
+		if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() == nil {
+			return "ip6"
 		}
 	}
-	return fmt.Sprintf("%s { %s }", field, strings.Join(items, ", ")), true
+	return "ip"
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
+// addrExpr формирует выражение адреса: `ip saddr 192.0.2.0/24`.
+func addrExpr(family, field, kind, ip, mask string) string {
+	switch kind {
+	case AddrHost:
+		return fmt.Sprintf("%s %s %s", family, field, ip)
+	case AddrSubnet:
+		cidr, _, err := subnetCIDR(ip, mask)
+		if err != nil {
+			return ""
 		}
+		return fmt.Sprintf("%s %s %s", family, field, cidr)
+	default:
+		return ""
 	}
-	return ""
+}
+
+// portExpr формирует выражение порта по оператору: `tcp dport 22`,
+// `tcp dport 1-1023`, `tcp dport { 80, 443 }`-подобные диапазоны.
+func portExpr(field, op string, from, to int) (string, bool) {
+	rng, err := portRange(op, from, to)
+	if err != nil {
+		return "", false
+	}
+	if rng.From == rng.To {
+		return fmt.Sprintf("%s %d", field, rng.From), true
+	}
+	return fmt.Sprintf("%s %d-%d", field, rng.From, rng.To), true
+}
+
+// icmpExpr формирует выражение ICMP с типом и кодом.
+func icmpExpr(proto string, r FilterRule) []string {
+	var out []string
+	switch r.ICMPType {
+	case ICMPNone:
+		out = append(out, fmt.Sprintf("meta l4proto %s", proto))
+	case ICMPManual:
+		out = append(out, fmt.Sprintf("%s type %d", proto, r.ICMPTypeCode))
+	case ICMPEchoRequest, ICMPEchoReply:
+		out = append(out, fmt.Sprintf("%s type %s", proto, r.ICMPType))
+	case ICMPNeighSolicit:
+		out = append(out, fmt.Sprintf("%s type nd-neighbor-solicit", proto))
+	case ICMPNeighAdvert:
+		out = append(out, fmt.Sprintf("%s type nd-neighbor-advert", proto))
+	case ICMPRouterSolicit:
+		out = append(out, fmt.Sprintf("%s type nd-router-solicit", proto))
+	case ICMPRouterAdvert:
+		out = append(out, fmt.Sprintf("%s type nd-router-advert", proto))
+	}
+	if r.ICMPCode != nil {
+		out = append(out, fmt.Sprintf("%s code %d", proto, *r.ICMPCode))
+	}
+	return out
 }
 
 func oifExpr(ifaces []string) string {

@@ -1,15 +1,16 @@
 "use strict";
 
-/* ---------------- состояние ---------------- */
+/* ================= состояние ================= */
 
 const state = {
   user: null,
   csrf: null,
-  activeJob: null,   // незавершённое применение сетевых настроек
+  activeJob: null,
+  fwTab: "rules",
   timer: null,
 };
 
-/* ---------------- API ---------------- */
+/* ================= API ================= */
 
 async function api(path, options = {}) {
   const method = options.method || "GET";
@@ -49,7 +50,7 @@ async function api(path, options = {}) {
   return data;
 }
 
-/* ---------------- утилиты ---------------- */
+/* ================= утилиты ================= */
 
 const ESC_MAP = {
   "&": "\x26amp;",
@@ -89,13 +90,60 @@ function fmtUptime(seconds) {
   return `${m} мин`;
 }
 
-function fmtDate(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return isNaN(d) ? "—" : d.toLocaleString("ru-RU");
+/* ================= компоненты форм (стиль Keenetic) ================= */
+
+function fld(id, label, value, opts = {}) {
+  const type = opts.type || "text";
+  const dis = opts.disabled ? "disabled" : "";
+  const help = opts.help ? `<div class="help">${esc(opts.help)}</div>` : "";
+  const cls = "field" + (opts.wide ? " wide" : "");
+  return `<div class="${cls}">
+    <input id="${id}" type="${type}" placeholder=" " value="${esc(value == null ? "" : value)}" ${dis}>
+    <label for="${id}">${esc(label)}</label>${help}
+  </div>`;
 }
 
-/* ---------------- модальное окно ---------------- */
+function sel(id, label, value, options, opts = {}) {
+  const dis = opts.disabled ? "disabled" : "";
+  const help = opts.help ? `<div class="help">${esc(opts.help)}</div>` : "";
+  const cls = "field" + (opts.wide ? " wide" : "");
+  const items = options.map((o) => {
+    const v = Array.isArray(o) ? o[0] : o.value;
+    const l = Array.isArray(o) ? o[1] : o.label;
+    return `<option value="${esc(v)}" ${String(v) === String(value) ? "selected" : ""}>${esc(l)}</option>`;
+  }).join("");
+  return `<div class="${cls}">
+    <select id="${id}" ${dis}>${items}</select>
+    <label for="${id}">${esc(label)}</label>${help}
+  </div>`;
+}
+
+function ta(id, label, value, opts = {}) {
+  const help = opts.help ? `<div class="help">${esc(opts.help)}</div>` : "";
+  return `<div class="field wide">
+    <textarea id="${id}" placeholder=" ">${esc(value == null ? "" : value)}</textarea>
+    <label for="${id}">${esc(label)}</label>${help}
+  </div>`;
+}
+
+function chk(id, label, checked) {
+  return `<label class="check"><input type="checkbox" id="${id}" ${checked ? "checked" : ""}> ${esc(label)}</label>`;
+}
+
+function switchRow(id, title, desc, checked) {
+  return `<div class="switch-row">
+    <div>
+      <div class="title">${esc(title)}</div>
+      <div class="desc">${esc(desc)}</div>
+    </div>
+    <label class="switch">
+      <input type="checkbox" id="${id}" ${checked ? "checked" : ""}>
+      <span class="slider"></span>
+    </label>
+  </div>`;
+}
+
+/* ================= модальное окно ================= */
 
 function openModal(title, bodyNode, actions) {
   const modal = $("#modal");
@@ -132,12 +180,16 @@ function confirmDialog(title, text, onConfirm) {
   ]);
 }
 
-/* ---------------- вёрстка страниц ---------------- */
+/* ================= вход ================= */
 
 function setChrome(authed) {
-  $("#nav").classList.toggle("hidden", !authed);
-  $("#userbox").classList.toggle("hidden", !authed);
-  $("#username").textContent = authed ? state.user : "";
+  $("#sidebar").style.display = authed ? "" : "none";
+  $("#userbox").style.display = authed ? "" : "none";
+  $("#page-title").style.display = authed ? "" : "none";
+  if (authed && state.user) {
+    $("#username").textContent = state.user;
+    $("#avatar").textContent = (state.user[0] || "A").toUpperCase();
+  }
 }
 
 function showLogin() {
@@ -148,20 +200,14 @@ function showLogin() {
   const card = el(`
     <div class="login-wrap">
       <div class="login-card">
-        <span class="brand"><span class="brand-mark">net</span>mgr</span>
+        <div class="brand"><b>net</b>mgr</div>
         <h1>Вход в систему</h1>
-        <p class="subtitle">Управление сетью Debian</p>
+        <p class="page-sub">Управление сетью</p>
         <form id="login-form">
-          <div class="field">
-            <label for="login-user">Пользователь</label>
-            <input id="login-user" name="username" autocomplete="username" required autofocus>
-          </div>
-          <div class="field">
-            <label for="login-pass">Пароль</label>
-            <input id="login-pass" name="password" type="password" autocomplete="current-password" required>
-          </div>
+          ${fld("login-user", "Пользователь", "")}
+          ${fld("login-pass", "Пароль", "", { type: "password" })}
           <div id="login-error"></div>
-          <button class="btn btn-primary" type="submit" style="width:100%">Войти</button>
+          <button class="btn btn-primary" type="submit" style="width:100%;margin-top:12px">Войти</button>
         </form>
       </div>
     </div>`);
@@ -182,7 +228,7 @@ function showLogin() {
       state.user = data.user;
       state.csrf = data.csrf_token;
       setChrome(true);
-      location.hash = "#/overview";
+      location.hash = "#/dashboard";
       render();
       toast("Вход выполнен");
     } catch (err) {
@@ -192,19 +238,94 @@ function showLogin() {
   });
 }
 
-/* ---------------- обзор ---------------- */
+/* ================= блок подтверждения изменений ================= */
 
-async function renderOverview() {
-  const data = await api("/api/overview");
-  const view = $("#view");
-  view.innerHTML = `
-    <h1>Обзор</h1>
-    <p class="subtitle">Состояние сети и маршрутизации</p>
+function afterApply(res) {
+  if (res && res.job) {
+    state.activeJob = {
+      id: res.job.id,
+      kind: res.job.kind || "interface",
+      target: res.job.target || "",
+      expiresAt: res.job.expires_at,
+    };
+  }
+}
+
+function mountJobNotice(pendingJobs) {
+  if (!state.activeJob && pendingJobs && pendingJobs.length) {
+    const job = pendingJobs.find((j) => j.status === "pending");
+    if (job) {
+      state.activeJob = {
+        id: job.id,
+        kind: job.kind || "interface",
+        target: job.target || "",
+        expiresAt: job.expires_at,
+      };
+    }
+  }
+  const slot = $("#job-slot");
+  if (!slot || !state.activeJob) return;
+  const isFirewall = state.activeJob.kind === "firewall";
+  const title = isFirewall
+    ? "Изменения применены"
+    : `Интерфейс ${esc(state.activeJob.target)} перезапущен`;
+  slot.innerHTML = `
+    <div class="notice">
+      <div class="grow">
+        <strong>${title}.</strong>
+        <div class="muted">Если доступ к серверу станет недоступен, изменения будут автоматически отменены через <span class="countdown" data-countdown>—</span></div>
+      </div>
+      <button class="btn btn-primary" id="job-confirm" type="button">Всё работает — подтвердить</button>
+      <button class="btn btn-danger" id="job-revert" type="button">Вернуть прежние</button>
+    </div>`;
+  updateCountdown();
+
+  const job = state.activeJob;
+  $("#job-confirm").addEventListener("click", async () => {
+    try {
+      await api(`/api/jobs/${encodeURIComponent(job.id)}/confirm`, { method: "POST" });
+      state.activeJob = null;
+      toast("Изменения подтверждены");
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  $("#job-revert").addEventListener("click", async () => {
+    try {
+      await api(`/api/jobs/${encodeURIComponent(job.id)}/revert`, { method: "POST" });
+      state.activeJob = null;
+      toast("Изменения отменены");
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+}
+
+function updateCountdown() {
+  const node = $("[data-countdown]");
+  if (!node || !state.activeJob) return;
+  const left = Math.max(0, Math.round((new Date(state.activeJob.expiresAt) - new Date()) / 1000));
+  node.textContent = left + " с";
+}
+
+/* ================= Мониторинг ================= */
+
+async function renderDashboard() {
+  const [data, fw] = await Promise.all([
+    api("/api/overview"),
+    api("/api/firewall/filter"),
+  ]);
+  const rules = fw.filter.rules || [];
+  const activeRules = rules.filter((r) => r.enabled).length;
+
+  $("#view").innerHTML = `
     <div id="job-slot"></div>
     <div class="cards">
       <div class="card">
         <div class="label">Хост</div>
-        <div class="value">${esc(data.hostname)}</div>
+        <div class="value small">${esc(data.hostname)}</div>
         <div class="hint">служба работает ${esc(fmtUptime(data.uptime_seconds))}</div>
       </div>
       <div class="card">
@@ -214,13 +335,18 @@ async function renderOverview() {
       </div>
       <div class="card">
         <div class="label">IP-форвардинг</div>
-        <div class="value">${data.forwarding ? '<span class="badge badge-up">включён</span>' : '<span class="badge badge-down">выключен</span>'}</div>
+        <div class="value small">${data.forwarding ? '<span class="badge badge-up"><span class="dot"></span>включён</span>' : '<span class="badge badge-down">выключен</span>'}</div>
         <div class="hint">net.ipv4.ip_forward</div>
       </div>
       <div class="card">
         <div class="label">NAT</div>
-        <div class="value">${data.nat_enabled ? '<span class="badge badge-up">включён</span>' : '<span class="badge badge-down">выключен</span>'}</div>
+        <div class="value small">${data.nat_enabled ? '<span class="badge badge-up"><span class="dot"></span>включён</span>' : '<span class="badge badge-down">выключен</span>'}</div>
         <div class="hint">${data.nat_interfaces && data.nat_interfaces.length ? esc(data.nat_interfaces.join(", ")) : "интерфейсы не выбраны"}</div>
+      </div>
+      <div class="card">
+        <div class="label">Межсетевой экран</div>
+        <div class="value">${activeRules}</div>
+        <div class="hint">активных правил из ${rules.length}</div>
       </div>
       <div class="card">
         <div class="label">Проброс портов</div>
@@ -231,10 +357,7 @@ async function renderOverview() {
 
     <div class="panel">
       <div class="panel-head">
-        <div>
-          <h2>Интерфейсы</h2>
-          <p>Физические и виртуальные устройства</p>
-        </div>
+        <div><h2>Интерфейсы</h2><p>Состояние сетевых устройств</p></div>
         <a class="btn btn-sm" href="#/interfaces">Настроить</a>
       </div>
       <div class="table-wrap">
@@ -244,7 +367,7 @@ async function renderOverview() {
             ${data.interfaces.map((i) => `
               <tr>
                 <td class="mono">${esc(i.name)}</td>
-                <td>${i.up ? '<span class="badge badge-up">UP</span>' : '<span class="badge badge-down">DOWN</span>'}</td>
+                <td>${i.up ? '<span class="badge badge-up"><span class="dot"></span>UP</span>' : '<span class="badge badge-down">DOWN</span>'}</td>
                 <td class="mono">${esc(i.mac || "—")}</td>
                 <td>${esc(i.mtu)}</td>
                 <td class="mono">${i.addresses && i.addresses.length ? esc(i.addresses.join(", ")) : "—"}</td>
@@ -256,10 +379,7 @@ async function renderOverview() {
 
     <div class="panel">
       <div class="panel-head">
-        <div>
-          <h2>Маршруты</h2>
-          <p>Таблица маршрутизации IPv4 и IPv6</p>
-        </div>
+        <div><h2>Маршруты</h2><p>Таблица маршрутизации IPv4 и IPv6</p></div>
       </div>
       <div class="table-wrap">
         <table>
@@ -281,118 +401,33 @@ async function renderOverview() {
   mountJobNotice(data.pending_jobs || []);
 }
 
-/* ---------------- интерфейсы ---------------- */
-
-function ifaceForm(cfg, exists) {
-  const extras = (cfg.extra || [])
-    .map((o) => (o.value ? `${o.key} ${o.value}` : o.key))
-    .join("\n");
-  const node = el(`
-    <div>
-      <div class="form-grid">
-        <div class="field">
-          <label for="f-name">Имя интерфейса</label>
-          <input id="f-name" value="${esc(cfg.name || "")}" ${exists ? "readonly" : ""} placeholder="eth0">
-          <div class="help">Имя устройства в Linux, например eth0 или ens224</div>
-        </div>
-        <div class="field">
-          <label for="f-family">Семейство протоколов</label>
-          <select id="f-family">
-            <option value="inet" ${cfg.family !== "inet6" ? "selected" : ""}>inet (IPv4)</option>
-            <option value="inet6" ${cfg.family === "inet6" ? "selected" : ""}>inet6 (IPv6)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="f-method">Метод настройки</label>
-          <select id="f-method">
-            ${["static", "dhcp", "manual", "loopback"].map((m) =>
-              `<option value="${m}" ${cfg.method === m ? "selected" : ""}>${m}</option>`).join("")}
-          </select>
-        </div>
-        <div class="field">
-          <label for="f-address">Адрес и префикс (CIDR)</label>
-          <input id="f-address" value="${esc(cfg.address || "")}" placeholder="192.0.2.10/24">
-        </div>
-        <div class="field">
-          <label for="f-gateway">Шлюз по умолчанию</label>
-          <input id="f-gateway" value="${esc(cfg.gateway || "")}" placeholder="192.0.2.1">
-        </div>
-        <div class="field">
-          <label for="f-dns">DNS-серверы</label>
-          <input id="f-dns" value="${esc((cfg.dns || []).join(" "))}" placeholder="1.1.1.1 8.8.8.8">
-        </div>
-      </div>
-
-      <div class="field">
-        <label>Включение при загрузке</label>
-        <div class="checks">
-          <label class="check"><input type="checkbox" id="f-auto" ${cfg.auto ? "checked" : ""}> auto (поднимать автоматически)</label>
-          <label class="check"><input type="checkbox" id="f-hotplug" ${cfg.allow_hotplug ? "checked" : ""}> allow-hotplug (при подключении кабеля)</label>
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="f-extra">Дополнительные опции</label>
-        <textarea id="f-extra" placeholder="mtu 1500
-hwaddress ether 00:11:22:33:44:55">${esc(extras)}</textarea>
-        <div class="help">По одной опции на строку: «имя значение». Строки без отступов, формат interfaces(5).</div>
-      </div>
-    </div>`);
-  return node;
-}
-
-function readIfaceForm(body, name) {
-  const extras = $("#f-extra", body).value
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const idx = line.search(/[\s]/);
-      if (idx < 0) return { key: line, value: "" };
-      return { key: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() };
-    });
-
-  return {
-    name: ($("#f-name", body).value || name || "").trim(),
-    family: $("#f-family", body).value,
-    method: $("#f-method", body).value,
-    auto: $("#f-auto", body).checked,
-    allow_hotplug: $("#f-hotplug", body).checked,
-    address: $("#f-address", body).value.trim(),
-    gateway: $("#f-gateway", body).value.trim(),
-    dns: $("#f-dns", body).value.split(/[\s,]+/).filter(Boolean),
-    extra: extras,
-  };
-}
+/* ================= Интерфейсы ================= */
 
 async function renderInterfaces() {
   const data = await api("/api/interfaces");
-  const view = $("#view");
-  view.innerHTML = `
-    <h1>Сетевые интерфейсы</h1>
-    <p class="subtitle">${esc(data.file_path)} — сохранение в файл, применение с защитой от потери доступа</p>
+  $("#view").innerHTML = `
+    <p class="page-sub">${esc(data.file_path)} — изменения применяются с защитой от потери доступа</p>
     <div id="job-slot"></div>
+
     <div class="panel">
       <div class="panel-head">
         <div>
-          <h2>Устройства</h2>
-          <p>Изменения вступают в силу после нажатия «Применить». Если подтвердить работу не вовремя, настройки будут автоматически откачены.</p>
+          <h2>Сетевые интерфейсы</h2>
+          <p>Если после применения настроек не подтвердить работу, они будут автоматически отменены</p>
         </div>
         <button class="btn btn-primary" id="iface-add" type="button">Добавить конфигурацию</button>
       </div>
       <div class="table-wrap">
         <table>
-          <thead>
-            <tr><th>Имя</th><th>Состояние</th><th>Адреса</th><th>Конфигурация</th><th>MAC</th><th></th></tr>
-          </thead>
+          <thead><tr><th>Имя</th><th>Состояние</th><th>Адреса</th><th>Конфигурация</th><th>MAC</th><th></th></tr></thead>
           <tbody>
             ${data.interfaces.map((i) => {
               const cfg = i.config;
               return `
               <tr>
-                <td class="mono">${esc(i.name)}${i.alt_names && i.alt_names.length ? `<div class="muted" style="font-size:12px">${esc(i.alt_names.join(", "))}</div>` : ""}</td>
-                <td>${i.up ? '<span class="badge badge-up">UP</span>' : '<span class="badge badge-down">DOWN</span>'}
-                  <div class="muted" style="font-size:12px">${esc(i.state || "")}</div></td>
+                <td class="mono">${esc(i.name)}${i.alt_names && i.alt_names.length ? `<div class="muted small">${esc(i.alt_names.join(", "))}</div>` : ""}</td>
+                <td>${i.up ? '<span class="badge badge-up"><span class="dot"></span>UP</span>' : '<span class="badge badge-down">DOWN</span>'}
+                  <div class="muted small">${esc(i.state || "")}</div></td>
                 <td class="mono">${i.addresses && i.addresses.length ? esc(i.addresses.join(", ")) : "—"}</td>
                 <td class="mono">${cfg ? `${esc(cfg.method)}${cfg.address ? " · " + esc(cfg.address) : ""}${cfg.gateway ? " · gw " + esc(cfg.gateway) : ""}` : '<span class="muted">не описан</span>'}</td>
                 <td class="mono">${esc(i.mac || "—")}</td>
@@ -411,12 +446,7 @@ async function renderInterfaces() {
 
     ${(data.orphan_configs || []).length ? `
     <div class="panel">
-      <div class="panel-head">
-        <div>
-          <h2>Конфигурации без устройства</h2>
-          <p>Описаны в файле, но отсутствуют в системе</p>
-        </div>
-      </div>
+      <div class="panel-head"><div><h2>Конфигурации без устройства</h2><p>Описаны в файле, но отсутствуют в системе</p></div></div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Имя</th><th>Метод</th><th>Адрес</th><th></th></tr></thead>
@@ -434,12 +464,7 @@ async function renderInterfaces() {
     </div>` : ""}
 
     <div class="panel">
-      <div class="panel-head">
-        <div>
-          <h2>${esc(data.file_path)}</h2>
-          <p>Текущее содержимое файла конфигурации</p>
-        </div>
-      </div>
+      <div class="panel-head"><div><h2>${esc(data.file_path)}</h2><p>Содержимое файла конфигурации</p></div></div>
       <pre class="code">${esc(data.file)}</pre>
     </div>`;
 
@@ -458,11 +483,10 @@ async function renderInterfaces() {
   });
 
   $$("[data-apply]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", () => {
       const name = btn.getAttribute("data-apply");
       const iface = data.interfaces.find((i) => i.name === name);
-      confirmDialog(
-        "Применение настроек",
+      confirmDialog("Применение настроек",
         `Перезапустить интерфейс ${name}? Соединение с сервером может прерваться на несколько секунд.`,
         async () => {
           try {
@@ -471,6 +495,7 @@ async function renderInterfaces() {
               body: iface.config || {},
             });
             afterApply(res);
+            toast("Настройки применены");
             render();
           } catch (err) {
             toast(err.message, "err");
@@ -499,9 +524,28 @@ async function renderInterfaces() {
 }
 
 function openIfaceModal(cfg, exists) {
-  const body = ifaceForm(cfg, exists);
+  const extras = (cfg.extra || [])
+    .map((o) => (o.value ? `${o.key} ${o.value}` : o.key))
+    .join("\n");
+
+  const body = el(`<div>
+    <div class="form-grid">
+      ${fld("f-name", "Имя интерфейса", cfg.name || "", { disabled: exists, help: exists ? "" : "Например: eth0, ens224" })}
+      ${sel("f-family", "Семейство протоколов", cfg.family === "inet6" ? "inet6" : "inet", [["inet", "inet (IPv4)"], ["inet6", "inet6 (IPv6)"]])}
+      ${sel("f-method", "Метод настройки", cfg.method || "static", ["static", "dhcp", "manual", "loopback"])}
+      ${fld("f-address", "Адрес и префикс (CIDR)", cfg.address || "", { help: "Например: 192.0.2.10/24" })}
+      ${fld("f-gateway", "Шлюз по умолчанию", cfg.gateway || "")}
+      ${fld("f-dns", "DNS-серверы", (cfg.dns || []).join(" "), { help: "Через пробел: 1.1.1.1 8.8.8.8" })}
+    </div>
+    <div class="checks" style="margin:14px 0 6px">
+      ${chk("f-auto", "auto — поднимать интерфейс при загрузке", cfg.auto)}
+      ${chk("f-hotplug", "allow-hotplug — поднимать при подключении кабеля", cfg.allow_hotplug)}
+    </div>
+    ${ta("f-extra", "Дополнительные опции", extras, { help: "По одной на строку: «имя значение», формат interfaces(5). Например: mtu 1500" })}
+  </div>`);
+
   const name = cfg.name || "";
-  openModal(exists ? `Интерфейс ${name}` : "Новая конфигурация", body, [
+  openModal(exists ? `Интерфейс ${name}` : "Новая конфигурация интерфейса", body, [
     { label: "Отмена", onClick: closeModal },
     {
       label: "Сохранить",
@@ -525,8 +569,7 @@ function openIfaceModal(cfg, exists) {
         const form = readIfaceForm(root, name);
         if (!form.name) { toast("Укажите имя интерфейса", "err"); return; }
         confirmDialog("Применение настроек",
-          `Перезапустить интерфейс ${form.name}? Соединение с сервером может прерваться. ` +
-          "Если работа не будет подтверждена, настройки автоматически вернутся в исходное состояние.",
+          `Перезапустить интерфейс ${form.name}? Соединение с сервером может прерваться. Если работа не будет подтверждена, настройки автоматически вернутся в исходное состояние.`,
           async () => {
             try {
               const res = await api(`/api/interfaces/${encodeURIComponent(form.name)}/apply`, {
@@ -535,6 +578,7 @@ function openIfaceModal(cfg, exists) {
               });
               closeModal();
               afterApply(res);
+              toast("Настройки применены");
               render();
             } catch (err) {
               toast(err.message, "err");
@@ -546,208 +590,646 @@ function openIfaceModal(cfg, exists) {
   ]);
 }
 
-function afterApply(res) {
-  if (res && res.job) {
-    state.activeJob = {
-      id: res.job.id,
-      kind: res.job.kind || "interface",
-      target: res.job.target || res.job.iface || "",
-      expiresAt: res.job.expires_at,
-      seconds: res.revert_seconds,
-    };
-    toast("Настройки применены. Подтвердите работу, иначе они будут отменены");
-  } else if (res && res.output) {
-    toast("Применение завершилось с ошибкой, выполнен откат", "err");
+function readIfaceForm(body, name) {
+  const extras = $("#f-extra", body).value
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const idx = line.search(/\s/);
+      if (idx < 0) return { key: line, value: "" };
+      return { key: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() };
+    });
+
+  return {
+    name: ($("#f-name", body).value || name || "").trim(),
+    family: $("#f-family", body).value,
+    method: $("#f-method", body).value,
+    auto: $("#f-auto", body).checked,
+    allow_hotplug: $("#f-hotplug", body).checked,
+    address: $("#f-address", body).value.trim(),
+    gateway: $("#f-gateway", body).value.trim(),
+    dns: $("#f-dns", body).value.split(/[\s,]+/).filter(Boolean),
+    extra: extras,
+  };
+}
+
+/* ================= Межсетевой экран ================= */
+
+const SERVICES = [
+  ["tcp/20", "TCP/20 - Передача файлов (FTP)"],
+  ["tcp/21", "TCP/21 - Передача файлов (FTP)"],
+  ["tcp/22", "TCP/22 - Secure Shell (SSH)"],
+  ["tcp/23", "TCP/23 - Удаленный терминал (Telnet)"],
+  ["tcp/25", "TCP/25 - Передача электронной почты (SMTP)"],
+  ["tcp/53", "TCP/53 - Служба DNS"],
+  ["udp/53", "UDP/53 - Domain name service (DNS)"],
+  ["tcp/80", "TCP/80 - Протокол HTTP"],
+  ["tcp/110", "TCP/110 - Получение электронной почты (POP)"],
+  ["tcp/123", "TCP/123 - Настройка даты и времени (NTP)"],
+  ["udp/123", "UDP/123 - Настройка даты и времени (NTP)"],
+  ["udp/137", "UDP/137 - Сопоставление NetBIOS-имён (WINS)"],
+  ["udp/138", "UDP/138 - Дейтаграммы NetBIOS (NBDS)"],
+  ["tcp/139", "TCP/139 - Сессии NetBIOS (NBSS)"],
+  ["tcp/143", "TCP/143 - Получение электронной почты (IMAP)"],
+  ["tcp/443", "TCP/443 - Протокол HTTPS"],
+  ["tcp/445", "TCP/445 - MS Active Directory Services"],
+  ["udp/500", "UDP/500 - ISAKMP/IKE"],
+  ["udp/514", "UDP/514 - Syslog server"],
+  ["tcp/515", "TCP/515 - Сетевая печать (LPR, LPD)"],
+  ["tcp/554", "TCP/554 - Интернет-телефония (RTSP)"],
+  ["udp/554", "UDP/554 - Интернет-телефония (RTSP)"],
+  ["tcp/631", "TCP/631 - Сетевая печать (IPP)"],
+  ["tcp/853", "TCP/853 - DNS-over-TLS"],
+  ["udp/853", "UDP/853 - DNS-over-TLS"],
+  ["tcp/993", "TCP/993 - Защищенный IMAP (IMAPS)"],
+  ["tcp/995", "TCP/995 - Защищенный POP (POP3S)"],
+  ["udp/995", "UDP/995 - Защищенный POP (POP3S)"],
+  ["tcp/1080", "TCP/1080 - SOCKS"],
+  ["udp/1080", "UDP/1080 - SOCKS"],
+  ["tcp/1194", "TCP/1194 - OpenVPN"],
+  ["udp/1194", "UDP/1194 - OpenVPN"],
+  ["udp/1701", "UDP/1701 - Туннелирование L2TP"],
+  ["tcp/1723", "TCP/1723 - Туннелирование PPTP"],
+  ["tcp/3306", "TCP/3306 - Сервер MySQL"],
+  ["tcp/3389", "TCP/3389 - Удалённый рабочий стол (RDP)"],
+  ["udp/5060", "UDP/5060 - Интернет-телефония (SIP)"],
+  ["tcp/5222", "TCP/5222 - XMPP (Jabber)"],
+  ["tcp/5432", "TCP/5432 - Сервер PostgreSQL"],
+  ["tcp/5900", "TCP/5900 - Удаленный рабочий стол (VNC)"],
+];
+
+const ACTION_LABELS = { accept: "Разрешить", drop: "Запретить", reject: "Отклонить" };
+const DIR_LABELS = { input: "К серверу", forward: "Транзит", output: "От сервера" };
+const PROTO_LABELS = { any: "Любой", tcp: "TCP", udp: "UDP", icmp: "ICMP", icmpv6: "ICMPv6", esp: "ESP", gre: "GRE", ipip: "IPIP" };
+
+async function renderFilter() {
+  if (state.fwTab === "forward") {
+    return renderPortForwards();
   }
-}
-
-/* ---------------- блок подтверждения применения ---------------- */
-
-function mountJobNotice(pendingJobs) {
-  if (!state.activeJob && pendingJobs && pendingJobs.length) {
-    const job = pendingJobs.find((j) => j.status === "pending");
-    if (job) {
-      state.activeJob = {
-        id: job.id,
-        kind: job.kind || "interface",
-        target: job.target || job.iface || "",
-        expiresAt: job.expires_at,
-      };
-    }
-  }
-  const slot = $("#job-slot");
-  if (!slot || !state.activeJob) return;
-  const isFirewall = state.activeJob.kind === "firewall";
-  const title = isFirewall
-    ? "Правила межсетевого экрана применены"
-    : `Интерфейс ${esc(state.activeJob.target)} перезапущен`;
-  slot.innerHTML = `
-    <div class="notice">
-      <div class="grow">
-        <strong>${title}.</strong>
-        <div class="muted">Если доступ к серверу станет недоступен, изменения будут автоматически отменены через <span class="countdown" data-countdown>—</span></div>
-      </div>
-      <button class="btn btn-primary" id="job-confirm" type="button">Настройки работают — подтвердить</button>
-      <button class="btn btn-danger" id="job-revert" type="button">Вернуть прежние</button>
-    </div>`;
-  updateCountdown();
-
-  const job = state.activeJob;
-  $("#job-confirm").addEventListener("click", async () => {
-    try {
-      await api(`/api/jobs/${encodeURIComponent(job.id)}/confirm`, { method: "POST" });
-      state.activeJob = null;
-      toast("Настройки подтверждены");
-      render();
-    } catch (err) {
-      toast(err.message, "err");
-    }
-  });
-  $("#job-revert").addEventListener("click", async () => {
-    try {
-      await api(`/api/jobs/${encodeURIComponent(job.id)}/revert`, { method: "POST" });
-      state.activeJob = null;
-      toast("Настройки откачены");
-      render();
-    } catch (err) {
-      toast(err.message, "err");
-    }
-  });
-}
-
-function updateCountdown() {
-  const node = $("[data-countdown]");
-  if (!node || !state.activeJob) return;
-  const left = Math.max(0, Math.round((new Date(state.activeJob.expiresAt) - new Date()) / 1000));
-  node.textContent = left + " с";
-}
-
-/* ---------------- файрвол ---------------- */
-
-async function renderFirewall() {
-  const [fw, ifacesData] = await Promise.all([
-    api("/api/firewall"),
+  const [data, ifacesData] = await Promise.all([
+    api("/api/firewall/filter"),
     api("/api/interfaces"),
   ]);
-  const names = ifacesData.interfaces.map((i) => i.name).filter((n) => n !== "lo");
-  const view = $("#view");
-  view.innerHTML = `
-    <h1>NAT и проброс портов</h1>
-    <p class="subtitle">Правила nftables в таблице ${esc(fw.table)}</p>
+  const names = ifacesData.interfaces.map((i) => i.name);
+  const rules = data.filter.rules || [];
+
+  $("#view").innerHTML = `
+    ${filterTabs()}
+    <div id="job-slot"></div>
 
     <div class="panel">
       <div class="panel-head">
         <div>
-          <h2>IP-форвардинг</h2>
-          <p>Пересылка пакетов между интерфейсами (net.ipv4.ip_forward), значение сохраняется в ${esc(fw.sysctl_file)}</p>
+          <h2>Политика пакетного фильтра</h2>
+          <p>Что делать с пакетами, не подошедшими ни под одно правило</p>
         </div>
-        <label class="switch">
-          <input type="checkbox" id="fw-forwarding" ${fw.forwarding ? "checked" : ""}>
-          <span class="slider"></span>
-        </label>
+      </div>
+      <div class="form-grid">
+        ${sel("pol-input", "Входящий трафик (к серверу)", data.filter.input_policy, [["accept", "Разрешить"], ["drop", "Запретить"]], { help: "input: запросы к самому серверу" })}
+        ${sel("pol-forward", "Транзитный трафик", data.filter.forward_policy, [["accept", "Разрешить"], ["drop", "Запретить"]], { help: "forward: пакеты через сервер между сетями" })}
+        ${sel("pol-output", "Исходящий трафик (от сервера)", data.filter.output_policy, [["accept", "Разрешить"], ["drop", "Запретить"]], { help: "output: соединения самого сервера" })}
       </div>
     </div>
 
     <div class="panel">
       <div class="panel-head">
         <div>
-          <h2>NAT (маскарад)</h2>
-          <p>Исходящий трафик подставляет адрес выбранного интерфейса. Выберите интерфейсы, через которые выходят в сеть (WAN).</p>
+          <h2>Правила межсетевого экрана</h2>
+          <p>Правила проверяются сверху вниз — первое подошедшее правило решает судьбу пакета</p>
         </div>
-        <label class="switch">
-          <input type="checkbox" id="fw-nat" ${fw.nat_enabled ? "checked" : ""}>
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="iface-picker" id="nat-interfaces">
-        ${names.map((n) => `
-          <label class="iface-option">
-            <input type="checkbox" value="${esc(n)}" ${(fw.nat_interfaces || []).includes(n) ? "checked" : ""}>
-            <span class="mono">${esc(n)}</span>
-          </label>`).join("")}
-      </div>
-      <div class="row" style="margin-top:16px">
-        <button class="btn btn-primary" id="nat-save" type="button">Применить NAT</button>
-        <span class="muted">Изменения применяются сразу и сохраняются после перезагрузки</span>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <div>
-          <h2>Проброс портов</h2>
-          <p>DNAT: входящее соединение на внешний порт перенаправляется на внутренний хост</p>
-        </div>
-        <button class="btn btn-primary" id="pf-add" type="button">Добавить правило</button>
+        <button class="btn btn-primary" id="rule-add" type="button">Добавить правило</button>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Имя</th><th>Протокол</th><th>Внешний порт</th><th>Вход</th><th>Цель</th><th>Состояние</th><th></th></tr>
+            <tr><th style="width:42px"></th><th>№</th><th>Имя</th><th>Интерфейс</th><th>Действие</th><th>Источник</th><th>Назначение</th><th>Протокол</th><th></th></tr>
           </thead>
           <tbody>
-            ${(fw.port_forwards || []).length ? fw.port_forwards.map((p) => `
-              <tr>
-                <td>${esc(p.name)}</td>
-                <td class="mono">${esc(p.protocol)}</td>
-                <td class="mono">${esc(p.external_port)}</td>
-                <td class="mono">${esc(p.interface || "любой")}</td>
-                <td class="mono">${esc(p.target_ip)}:${esc(p.target_port)}</td>
-                <td>${p.enabled ? '<span class="badge badge-up">включено</span>' : '<span class="badge badge-down">выключено</span>'}</td>
-                <td>
-                  <div class="row">
-                    <button class="btn btn-sm" data-pf-edit="${esc(p.id)}" type="button">Изменить</button>
-                    <button class="btn btn-sm btn-danger" data-pf-del="${esc(p.id)}" type="button">Удалить</button>
-                  </div>
-                </td>
-              </tr>`).join("") : '<tr><td colspan="7" class="muted">Правил пока нет</td></tr>'}
+            ${rules.length ? rules.map((r, idx) => ruleRow(r, idx)).join("") : '<tr><td colspan="9" class="muted">Правил нет — работает только политика пакетного фильтра</td></tr>'}
           </tbody>
         </table>
       </div>
     </div>
 
     <div class="panel">
-      <div class="panel-head">
-        <div>
-          <h2>Правила nftables</h2>
-          <p>Текущая генерация, применяемая к таблице ${esc(fw.table)}</p>
-        </div>
-        <button class="btn btn-sm" id="nft-refresh" type="button">Показать активные правила</button>
+      <div class="panel-head"><div><h2>Базовые правила</h2><p>Всегда присутствуют в цепочках и не отключаются</p></div></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Правило</th><th>Что делает</th></tr></thead>
+          <tbody>
+            ${(data.base_rules || []).map((b) => `<tr><td><strong>${esc(b.title)}</strong></td><td class="muted">${esc(b.detail)}</td></tr>`).join("")}
+          </tbody>
+        </table>
       </div>
-      <pre class="code" id="nft-rules">${esc(fw.rendered_rules)}</pre>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2>Правила nftables</h2><p>Текущее применённое состояние</p></div></div>
+      <pre class="code">${esc(data.rendered_rules)}</pre>
     </div>`;
 
-  $("#fw-forwarding").addEventListener("change", async (e) => {
-    try {
-      await api("/api/firewall/forwarding", { method: "PUT", body: { enabled: e.target.checked } });
-      toast(e.target.checked ? "IP-форвардинг включён" : "IP-форвардинг выключен");
-    } catch (err) {
-      e.target.checked = !e.target.checked;
-      toast(err.message, "err");
-    }
-  });
+  mountJobNotice();
 
-  $("#nat-save").addEventListener("click", async () => {
-    const enabled = $("#fw-nat").checked;
-    const selected = $$("#nat-interfaces input:checked").map((i) => i.value);
-    if (enabled && selected.length === 0) {
-      toast("Выберите хотя бы один интерфейс для NAT", "err");
-      return;
-    }
+  const applyRules = async (nextRules) => {
     try {
-      await api("/api/firewall/nat", { method: "PUT", body: { enabled, interfaces: selected } });
-      toast("Настройки NAT применены");
+      const res = await api("/api/firewall/filter", {
+        method: "PUT",
+        body: {
+          input_policy: $("#pol-input") ? $("#pol-input").value : data.filter.input_policy,
+          forward_policy: $("#pol-forward") ? $("#pol-forward").value : data.filter.forward_policy,
+          output_policy: $("#pol-output") ? $("#pol-output").value : data.filter.output_policy,
+          rules: nextRules,
+        },
+      });
+      afterApply(res);
+      toast("Изменения применены");
       render();
     } catch (err) {
       toast(err.message, "err");
+      render();
     }
+  };
+
+  // Политики — сразу при изменении.
+  ["pol-input", "pol-forward", "pol-output"].forEach((id) => {
+    const node = $("#" + id);
+    if (node) node.addEventListener("change", () => applyRules(rules));
   });
+
+  $("#rule-add").addEventListener("click", () => {
+    openRuleModal(null, names, (rule, position) => {
+      const next = rules.slice();
+      if (position === "top") next.unshift(rule);
+      else next.push(rule);
+      applyRules(next);
+    });
+  });
+
+  $$("[data-rule-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-rule-edit"), 10);
+      openRuleModal(rules[idx], names, (rule) => {
+        const next = rules.slice();
+        rule.id = rules[idx].id;
+        next[idx] = rule;
+        applyRules(next);
+      });
+    });
+  });
+
+  $$("[data-rule-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-rule-toggle"), 10);
+      const next = rules.slice();
+      next[idx] = Object.assign({}, rules[idx], { enabled: !rules[idx].enabled });
+      applyRules(next);
+    });
+  });
+
+  $$("[data-rule-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-rule-del"), 10);
+      confirmDialog("Удаление правила",
+        `Удалить правило «${rules[idx].name}»?`,
+        () => {
+          const next = rules.slice();
+          next.splice(idx, 1);
+          applyRules(next);
+        });
+    });
+  });
+
+  $$("[data-rule-up]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-rule-up"), 10);
+      if (idx <= 0) return;
+      const next = rules.slice();
+      [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+      applyRules(next);
+    });
+  });
+
+  $$("[data-rule-down]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.getAttribute("data-rule-down"), 10);
+      if (idx >= rules.length - 1) return;
+      const next = rules.slice();
+      [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+      applyRules(next);
+    });
+  });
+}
+
+function filterTabs() {
+  return `<div class="tabs">
+    <button class="${state.fwTab === "rules" ? "active" : ""}" data-fwtab="rules" type="button">Пакетный фильтр</button>
+    <button class="${state.fwTab === "forward" ? "active" : ""}" data-fwtab="forward" type="button">Проброс портов</button>
+  </div>`;
+}
+
+function bindTabs() {
+  $$("[data-fwtab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.fwTab = b.getAttribute("data-fwtab");
+      render();
+    });
+  });
+}
+
+function ruleRow(r, idx) {
+  return `
+    <tr>
+      <td>
+        <label class="switch" title="Включить/выключить правило">
+          <input type="checkbox" data-rule-toggle="${idx}" ${r.enabled ? "checked" : ""}>
+          <span class="slider"></span>
+        </label>
+      </td>
+      <td class="muted">${idx + 1}</td>
+      <td><strong>${esc(r.name)}</strong></td>
+      <td>${esc(r.interface || "Любой")}<div class="muted small">${esc(DIR_LABELS[r.direction] || r.direction)}</div></td>
+      <td><span class="badge ${r.action === "accept" ? "badge-up" : r.action === "drop" ? "badge-err" : "badge-warn"}">${esc(ACTION_LABELS[r.action] || r.action)}</span></td>
+      <td class="mono">${esc(addrText(r.src_type, r.src_ip, r.src_mask))}</td>
+      <td class="mono">${esc(addrText(r.dst_type, r.dst_ip, r.dst_mask))}</td>
+      <td class="mono">${esc(protoText(r))}</td>
+      <td>
+        <div class="row">
+          <button class="btn btn-sm btn-ghost" data-rule-up="${idx}" type="button" title="Выше">↑</button>
+          <button class="btn btn-sm btn-ghost" data-rule-down="${idx}" type="button" title="Ниже">↓</button>
+          <button class="btn btn-sm" data-rule-edit="${idx}" type="button">Изменить</button>
+          <button class="btn btn-sm btn-danger" data-rule-del="${idx}" type="button">Удалить</button>
+        </div>
+      </td>
+    </tr>`;
+}
+
+function addrText(type, ip, mask) {
+  if (!type || type === "any") return "Любой";
+  if (type === "host") return ip;
+  const prefix = maskToPrefix(mask);
+  return prefix ? `${ip}/${prefix}` : ip;
+}
+
+function protoText(r) {
+  const parts = [];
+  const label = PROTO_LABELS[r.protocol] || r.protocol || "Любой";
+  parts.push(r.protocol === "custom" ? `Протокол ${r.protocol_code}` : label);
+  if (r.icmp_type && r.icmp_type !== "none") {
+    parts.push(r.icmp_type === "manual" ? `тип ${r.icmp_type_code}` : r.icmp_type);
+  }
+  if (r.dst_port_op && r.dst_port_op !== "any") {
+    parts.push("порт назн. " + portOpText(r.dst_port_op, r.dst_port_from, r.dst_port_to));
+  }
+  if (r.src_port_op && r.src_port_op !== "any") {
+    parts.push("порт ист. " + portOpText(r.src_port_op, r.src_port_from, r.src_port_to));
+  }
+  return parts.join(", ");
+}
+
+function portOpText(op, from, to) {
+  switch (op) {
+    case "eq": return `= ${from}`;
+    case "lt": return `< ${from}`;
+    case "gt": return `> ${from}`;
+    case "range": return `${from}–${to}`;
+    default: return "Любой";
+  }
+}
+
+function maskToPrefix(mask) {
+  if (!mask) return "";
+  if (/^\d+$/.test(mask)) return mask;
+  const parts = mask.split(".").map(Number);
+  if (parts.length !== 4) return "";
+  let bits = 0;
+  for (const p of parts) {
+    let b = p;
+    while (b > 0) { bits += b & 1; b >>= 1; }
+  }
+  return String(bits);
+}
+
+function maskOptions(v6) {
+  const opts = [];
+  const max = v6 ? 128 : 32;
+  for (let p = max; p >= 1; p--) {
+    let value;
+    let label;
+    if (v6) {
+      value = String(p);
+      label = `/${p}`;
+    } else {
+      value = prefixToMask(p);
+      label = `${prefixToMask(p)} (/${p})`;
+    }
+    opts.push([value, label]);
+  }
+  return opts;
+}
+
+function prefixToMask(p) {
+  const bits = (p >= 32 ? 0xffffffff : (0xffffffff << (32 - p)) >>> 0);
+  return [(bits >>> 24) & 255, (bits >>> 16) & 255, (bits >>> 8) & 255, bits & 255].join(".");
+}
+
+function addrGroup(idPrefix, label, type, ip, mask) {
+  return `
+    <div class="addr-group">
+      <div class="group-label">${esc(label)}</div>
+      <div class="addr-row">
+        ${sel(idPrefix + "-type", "Тип", type || "any", [["any", "Любой"], ["subnet", "Подсеть"], ["host", "IP-адрес"]])}
+        ${fld(idPrefix + "-ip", "IP-адрес", ip || "")}
+        ${sel(idPrefix + "-mask", "Маска подсети", mask || "255.255.255.0", maskOptions(false))}
+      </div>
+    </div>`;
+}
+
+function portGroup(idPrefix, label, op, from, to) {
+  return `
+    <div class="addr-group">
+      <div class="group-label">${esc(label)}</div>
+      <div class="addr-row">
+        ${sel(idPrefix + "-op", "Номер порта", op || "any", [["any", "Любой"], ["eq", "Равен"], ["lt", "Меньше, чем"], ["gt", "Больше, чем"], ["range", "Диапазон"]])}
+        ${fld(idPrefix + "-1", "Порт", from || "")}
+        ${fld(idPrefix + "-2", "По", to || "")}
+      </div>
+    </div>`;
+}
+
+function openRuleModal(rule, names, onSave) {
+  const isNew = !rule;
+  const r = rule || {
+    enabled: true, direction: "input", action: "accept",
+    src_type: "any", dst_type: "any", protocol: "tcp",
+    src_port_op: "any", dst_port_op: "any",
+    icmp_type: "none",
+  };
+
+  // Определение сервиса (протокол + порт назначения) для селекта протокола.
+  let protoValue = r.protocol || "any";
+  if (r.protocol === "tcp" || r.protocol === "udp") {
+    if (r.dst_port_op === "eq" && r.dst_port_from) {
+      const svc = `${r.protocol}/${r.dst_port_from}`;
+      if (SERVICES.some((s) => s[0] === svc)) protoValue = "svc:" + svc;
+    }
+  }
+
+  const servicesHtml = SERVICES.map(([v, l]) => `<option value="svc:${esc(v)}" ${"svc:" + v === protoValue ? "selected" : ""}>${esc(l)}</option>`).join("");
+
+  const body = el(`<div>
+    <div class="checks" style="margin-bottom:12px">
+      ${chk("r-enabled", "Включить правило", r.enabled)}
+    </div>
+    <div class="form-grid">
+      ${fld("r-name", "Имя", r.name || "", { help: "Описание правила, например «SSH из офиса»" })}
+      ${sel("r-iface", "Интерфейс", r.interface || "", [["", "Любой"]].concat(names.map((n) => [n, n])))}
+      ${sel("r-direction", "Направление трафика", r.direction || "input", [["input", "К серверу (input)"], ["forward", "Транзит (forward)"], ["output", "От сервера (output)"]])}
+      ${sel("r-action", "Действие", r.action || "accept", [["accept", "Разрешить"], ["drop", "Запретить"], ["reject", "Отклонить (с уведомлением)"]])}
+    </div>
+
+    ${addrGroup("r-src", "IP-адрес источника", r.src_type, r.src_ip, r.src_mask)}
+    ${addrGroup("r-dst", "IP-адрес назначения", r.dst_type, r.dst_ip, r.dst_mask)}
+
+    <div class="form-grid" style="margin-top:16px">
+      <div class="field wide">
+        <select id="r-proto">
+          <option value="any" ${protoValue === "any" ? "selected" : ""}>Любой</option>
+          <option value="tcp" ${protoValue === "tcp" ? "selected" : ""}>TCP</option>
+          <option value="udp" ${protoValue === "udp" ? "selected" : ""}>UDP</option>
+          <option value="icmp" ${protoValue === "icmp" ? "selected" : ""}>ICMP</option>
+          <option value="icmpv6" ${protoValue === "icmpv6" ? "selected" : ""}>ICMPv6</option>
+          <option value="esp" ${protoValue === "esp" ? "selected" : ""}>ESP</option>
+          <option value="gre" ${protoValue === "gre" ? "selected" : ""}>GRE</option>
+          <option value="ipip" ${protoValue === "ipip" ? "selected" : ""}>IPIP</option>
+          <option value="custom" ${protoValue === "custom" ? "selected" : ""}>Другой</option>
+          <optgroup label="Сервисы">${servicesHtml}</optgroup>
+        </select>
+        <label for="r-proto">Протокол</label>
+        <div class="help" id="r-proto-help"></div>
+      </div>
+      ${fld("r-proto-code", "Код протокола (0—255)", r.protocol_code || "")}
+      ${sel("r-icmp-type", "Тип ICMP", r.icmp_type || "none", [
+        ["none", "Не использовать"],
+        ["echo-request", "echo-request"],
+        ["echo-reply", "echo-reply"],
+        ["nd-ns", "nd-ns (запрос соседа, IPv6)"],
+        ["nd-na", "nd-na (объявление соседа, IPv6)"],
+        ["router-solicitation", "router-solicitation (IPv6)"],
+        ["router-advertisement", "router-advertisement (IPv6)"],
+        ["manual", "Ввести вручную"],
+      ])}
+      ${fld("r-icmp-type-code", "Тип (0—255)", r.icmp_type_code || "")}
+      ${fld("r-icmp-code", "Код (0—255)", r.icmp_code == null ? "" : r.icmp_code)}
+    </div>
+
+    ${portGroup("r-sport", "Номер порта источника", r.src_port_op, r.src_port_from, r.src_port_to)}
+    ${portGroup("r-dport", "Номер порта назначения", r.dst_port_op, r.dst_port_from, r.dst_port_to)}
+
+    ${isNew ? `<div class="form-grid" style="margin-top:16px">
+      ${sel("r-position", "Приоритет", "top", [["top", "Начало"], ["bottom", "Конец"]], { help: "Позиция правила в списке" })}
+    </div>` : ""}
+  </div>`);
+
+  // Динамическая видимость полей — как в форме Keenetic.
+  const sync = () => {
+    const root = body;
+    const proto = $("#r-proto", root).value;
+    const isService = proto.startsWith("svc:");
+    const base = isService ? proto.slice(4).split("/")[0] : proto;
+
+    $("#r-proto-code", root).closest(".field").style.display = base === "custom" ? "" : "none";
+    const icmpish = base === "icmp" || base === "icmpv6";
+    $("#r-icmp-type", root).closest(".field").style.display = icmpish ? "" : "none";
+    const manualType = icmpish && $("#r-icmp-type", root).value === "manual";
+    $("#r-icmp-type-code", root).closest(".field").style.display = manualType ? "" : "none";
+    $("#r-icmp-code", root).closest(".field").style.display = icmpish ? "" : "none";
+
+    const portish = base === "tcp" || base === "udp";
+    const hidePorts = !portish || isService;
+    ["r-sport", "r-dport"].forEach((p) => {
+      $(`[id="${p}-op"]`, root).closest(".addr-group").style.display = portish ? "" : "none";
+      $(`[id="${p}-2"]`, root).closest(".field").style.display =
+        $(`[id="${p}-op"]`, root).value === "range" ? "" : "none";
+    });
+    const help = $("#r-proto-help", root);
+    if (isService) {
+      const [p, port] = proto.slice(4).split("/");
+      help.textContent = `Выбран сервис: будет установлен протокол ${p.toUpperCase()} и порт назначения ${port}`;
+    } else if (hidePorts) {
+      help.textContent = "";
+    } else {
+      help.textContent = "";
+    }
+
+    // Маска: видна только для типа «Подсеть», семейство — по адресу.
+    [["r-src", "src"], ["r-dst", "dst"]].forEach(([p]) => {
+      const type = $(`[id="${p}-type"]`, root).value;
+      const ipVal = $(`[id="${p}-ip"]`, root).value.trim();
+      const v6 = ipVal.includes(":");
+      const maskSel = $(`[id="${p}-mask"]`, root);
+      const cur = maskSel.value;
+      const wantOpts = maskOptions(v6);
+      if (maskSel.dataset.v6 !== String(v6)) {
+        maskSel.innerHTML = wantOpts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+        maskSel.dataset.v6 = String(v6);
+      }
+      if (type === "subnet") {
+        if (cur && Array.from(maskSel.options).some((o) => o.value === cur)) maskSel.value = cur;
+        maskSel.closest(".field").style.display = "";
+        $(`[id="${p}-ip"]`, root).closest(".field").style.display = "";
+      } else if (type === "host") {
+        maskSel.closest(".field").style.display = "none";
+        $(`[id="${p}-ip"]`, root).closest(".field").style.display = "";
+      } else {
+        maskSel.closest(".field").style.display = "none";
+        $(`[id="${p}-ip"]`, root).closest(".field").style.display = "none";
+      }
+    });
+  };
+
+  body.addEventListener("change", sync);
+  body.addEventListener("input", (e) => {
+    if (e.target.id === "r-src-ip" || e.target.id === "r-dst-ip") sync();
+  });
+
+  openModal(isNew ? "Новое правило" : `Правило «${r.name}»`, body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: isNew ? "Добавить" : "Сохранить",
+      primary: true,
+      onClick: (root) => {
+        const protoRaw = $("#r-proto", root).value;
+        let protocol = protoRaw;
+        let dstPortOp = $("#r-dport-op", root).value;
+        let dstPortFrom = parseInt($("#r-dport-1", root).value, 10) || 0;
+        if (protoRaw.startsWith("svc:")) {
+          const [p, port] = protoRaw.slice(4).split("/");
+          protocol = p;
+          dstPortOp = "eq";
+          dstPortFrom = parseInt(port, 10);
+        }
+        const icmpCodeRaw = $("#r-icmp-code", root).value.trim();
+        const payload = {
+          id: r.id || "",
+          name: $("#r-name", root).value.trim(),
+          enabled: $("#r-enabled", root).checked,
+          direction: $("#r-direction", root).value,
+          action: $("#r-action", root).value,
+          interface: $("#r-iface", root).value,
+          src_type: $("#r-src-type", root).value,
+          src_ip: $("#r-src-ip", root).value.trim(),
+          src_mask: $("#r-src-mask", root).value,
+          dst_type: $("#r-dst-type", root).value,
+          dst_ip: $("#r-dst-ip", root).value.trim(),
+          dst_mask: $("#r-dst-mask", root).value,
+          protocol,
+          protocol_code: parseInt($("#r-proto-code", root).value, 10) || 0,
+          icmp_type: $("#r-icmp-type", root).value,
+          icmp_type_code: parseInt($("#r-icmp-type-code", root).value, 10) || 0,
+          icmp_code: icmpCodeRaw === "" ? null : parseInt(icmpCodeRaw, 10),
+          src_port_op: $("#r-sport-op", root).value,
+          src_port_from: parseInt($("#r-sport-1", root).value, 10) || 0,
+          src_port_to: parseInt($("#r-sport-2", root).value, 10) || 0,
+          dst_port_op: dstPortOp,
+          dst_port_from: dstPortFrom,
+          dst_port_to: parseInt($("#r-dport-2", root).value, 10) || 0,
+        };
+        if (!payload.name) { toast("Укажите имя правила", "err"); return; }
+        const position = isNew ? $("#r-position", root).value : "keep";
+        closeModal();
+        onSave(payload, position);
+      },
+    },
+  ]);
+
+  sync();
+}
+
+/* ================= Проброс портов ================= */
+
+async function renderPortForwards() {
+  const [fw, ifacesData] = await Promise.all([
+    api("/api/firewall"),
+    api("/api/interfaces"),
+  ]);
+  const names = ifacesData.interfaces.map((i) => i.name).filter((n) => n !== "lo");
+
+  $("#view").innerHTML = `
+    ${filterTabs()}
+    <div id="job-slot"></div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Проброс портов</h2>
+          <p>Входящее соединение на внешний порт перенаправляется на хост внутренней сети</p>
+        </div>
+        <button class="btn btn-primary" id="pf-add" type="button">Добавить правило</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th style="width:42px"></th><th>Описание</th><th>Интерфейс</th><th>Протокол</th><th>Внешний порт</th><th>Внутренний адрес</th><th>Внутренний порт</th><th></th></tr>
+          </thead>
+          <tbody>
+            ${(fw.port_forwards || []).length ? fw.port_forwards.map((p) => `
+              <tr>
+                <td>
+                  <label class="switch">
+                    <input type="checkbox" data-pf-toggle="${esc(p.id)}" ${p.enabled ? "checked" : ""}>
+                    <span class="slider"></span>
+                  </label>
+                </td>
+                <td><strong>${esc(p.name)}</strong></td>
+                <td class="mono">${esc(p.interface || "Любой")}</td>
+                <td class="mono">${esc(p.protocol)}</td>
+                <td class="mono">${esc(p.external_port)}</td>
+                <td class="mono">${esc(p.target_ip)}</td>
+                <td class="mono">${esc(p.target_port)}</td>
+                <td>
+                  <div class="row">
+                    <button class="btn btn-sm" data-pf-edit="${esc(p.id)}" type="button">Изменить</button>
+                    <button class="btn btn-sm btn-danger" data-pf-del="${esc(p.id)}" type="button">Удалить</button>
+                  </div>
+                </td>
+              </tr>`).join("") : '<tr><td colspan="8" class="muted">Правил нет</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2>Правила nftables</h2><p>Текущее применённое состояние</p></div>
+      <button class="btn btn-sm" id="nft-refresh" type="button">Показать активные правила</button></div>
+      <pre class="code" id="nft-rules">${esc(fw.rendered_rules)}</pre>
+    </div>`;
+
+  mountJobNotice();
+  bindTabs();
 
   $("#pf-add").addEventListener("click", () => openPfModal(null, names));
   $$("[data-pf-edit]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const pf = (fw.port_forwards || []).find((p) => p.id === btn.getAttribute("data-pf-edit"));
       if (pf) openPfModal(pf, names);
+    });
+  });
+  $$("[data-pf-toggle]").forEach((btn) => {
+    btn.addEventListener("change", async () => {
+      const pf = (fw.port_forwards || []).find((p) => p.id === btn.getAttribute("data-pf-toggle"));
+      if (!pf) return;
+      try {
+        await api(`/api/portforwards/${encodeURIComponent(pf.id)}`, {
+          method: "PUT",
+          body: Object.assign({}, pf, { enabled: btn.checked }),
+        });
+        toast("Изменения применены");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+        render();
+      }
     });
   });
   $$("[data-pf-del]").forEach((btn) => {
@@ -767,7 +1249,6 @@ async function renderFirewall() {
         });
     });
   });
-
   $("#nft-refresh").addEventListener("click", async () => {
     try {
       const data = await api("/api/nft");
@@ -780,48 +1261,25 @@ async function renderFirewall() {
 
 function openPfModal(pf, names) {
   const isNew = !pf;
-  const body = el(`
-    <div>
-      <div class="form-grid">
-        <div class="field">
-          <label for="p-name">Название правила</label>
-          <input id="p-name" value="${esc(pf ? pf.name : "")}" placeholder="Веб-сервер">
-        </div>
-        <div class="field">
-          <label for="p-proto">Протокол</label>
-          <select id="p-proto">
-            <option value="tcp" ${!pf || pf.protocol === "tcp" ? "selected" : ""}>tcp</option>
-            <option value="udp" ${pf && pf.protocol === "udp" ? "selected" : ""}>udp</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="p-ext">Внешний порт</label>
-          <input id="p-ext" type="number" min="1" max="65535" value="${pf ? esc(pf.external_port) : ""}" placeholder="443">
-        </div>
-        <div class="field">
-          <label for="p-iface">Входящий интерфейс</label>
-          <select id="p-iface">
-            <option value="">любой</option>
-            ${names.map((n) => `<option value="${esc(n)}" ${pf && pf.interface === n ? "selected" : ""}>${esc(n)}</option>`).join("")}
-          </select>
-          <div class="help">Обычно это интерфейс с «белым» адресом (WAN)</div>
-        </div>
-        <div class="field">
-          <label for="p-target-ip">Целевой адрес (внутренний хост)</label>
-          <input id="p-target-ip" value="${pf ? esc(pf.target_ip) : ""}" placeholder="192.168.1.10">
-        </div>
-        <div class="field">
-          <label for="p-target-port">Целевой порт</label>
-          <input id="p-target-port" type="number" min="1" max="65535" value="${pf ? esc(pf.target_port) : ""}" placeholder="80">
-        </div>
-      </div>
-      <label class="check"><input type="checkbox" id="p-enabled" ${!pf || pf.enabled ? "checked" : ""}> Правило включено</label>
-    </div>`);
+  const p = pf || { enabled: true, protocol: "tcp" };
+  const body = el(`<div>
+    <div class="checks" style="margin-bottom:12px">
+      ${chk("p-enabled", "Включить правило", p.enabled)}
+    </div>
+    <div class="form-grid">
+      ${fld("p-name", "Описание", p.name || "", { help: "Например: «Веб-сервер»" })}
+      ${sel("p-iface", "Интерфейс", p.interface || "", [["", "Любой"]].concat(names.map((n) => [n, n])), { help: "Обычно интерфейс с «белым» адресом (WAN)" })}
+      ${sel("p-proto", "Протокол", p.protocol || "tcp", [["tcp", "TCP"], ["udp", "UDP"]])}
+      ${fld("p-ext", "Внешний порт", p.external_port || "", { type: "number" })}
+      ${fld("p-target-ip", "IP-адрес внутреннего хоста", p.target_ip || "", { help: "Например: 192.168.1.10" })}
+      ${fld("p-target-port", "Внутренний порт", p.target_port || "", { type: "number" })}
+    </div>
+  </div>`);
 
-  openModal(isNew ? "Новое правило проброса" : `Правило «${pf.name}»`, body, [
+  openModal(isNew ? "Новое правило проброса" : `Правило «${p.name}»`, body, [
     { label: "Отмена", onClick: closeModal },
     {
-      label: "Сохранить",
+      label: isNew ? "Добавить" : "Сохранить",
       primary: true,
       onClick: async (root) => {
         const payload = {
@@ -833,6 +1291,7 @@ function openPfModal(pf, names) {
           target_port: parseInt($("#p-target-port", root).value, 10),
           enabled: $("#p-enabled", root).checked,
         };
+        if (!payload.name) { toast("Укажите описание", "err"); return; }
         try {
           if (isNew) {
             await api("/api/portforwards", { method: "POST", body: payload });
@@ -850,386 +1309,112 @@ function openPfModal(pf, names) {
   ]);
 }
 
-/* ---------------- межсетевой экран ---------------- */
+/* ================= Маршрутизация и NAT ================= */
 
-const DIR_LABELS = {
-  input: "к серверу",
-  forward: "транзит",
-  output: "от сервера",
-};
-
-const ACTION_LABELS = {
-  accept: "разрешить",
-  drop: "отбросить",
-  reject: "отклонить",
-};
-
-async function renderFilter() {
-  const [data, ifacesData] = await Promise.all([
-    api("/api/firewall/filter"),
+async function renderRouting() {
+  const [fw, ifacesData] = await Promise.all([
+    api("/api/firewall"),
     api("/api/interfaces"),
   ]);
-  const names = ifacesData.interfaces.map((i) => i.name);
-
-  // Рабочая копия: правки вносятся локально и применяются кнопкой «Применить».
-  const work = {
-    input_policy: data.filter.input_policy || "accept",
-    forward_policy: data.filter.forward_policy || "accept",
-    output_policy: data.filter.output_policy || "accept",
-    rules: (data.filter.rules || []).map((r) => Object.assign({}, r)),
-  };
-  state.filterWork = work;
-
-  const rulesRow = (r, idx) => `
-    <tr>
-      <td class="muted">${idx + 1}</td>
-      <td>${esc(r.name)}
-        ${r.enabled ? "" : '<div class="muted" style="font-size:12px">выключено</div>'}</td>
-      <td>${esc(DIR_LABELS[r.direction] || r.direction)}</td>
-      <td><span class="badge ${r.action === "accept" ? "badge-up" : r.action === "drop" ? "badge-err" : "badge-warn"}">${esc(ACTION_LABELS[r.action] || r.action)}</span></td>
-      <td class="mono">${esc(r.protocol || "любой")}</td>
-      <td class="mono">${esc(r.src_address || "везде")}${r.src_port ? ":" + esc(r.src_port) : ""}</td>
-      <td class="mono">${esc(r.dst_address || "везде")}${r.dst_port ? ":" + esc(r.dst_port) : ""}</td>
-      <td class="mono">${esc(r.interface || "любой")}</td>
-      <td>
-        <div class="row">
-          <button class="btn btn-sm" data-fr-up="${idx}" type="button" title="Выше">↑</button>
-          <button class="btn btn-sm" data-fr-down="${idx}" type="button" title="Ниже">↓</button>
-          <button class="btn btn-sm" data-fr-edit="${idx}" type="button">Изменить</button>
-          <button class="btn btn-sm btn-danger" data-fr-del="${idx}" type="button">Удалить</button>
-        </div>
-      </td>
-    </tr>`;
+  const names = ifacesData.interfaces.map((i) => i.name).filter((n) => n !== "lo");
 
   $("#view").innerHTML = `
-    <h1>Межсетевой экран</h1>
-    <p class="subtitle">Фильтрация пакетов (nftables, таблица inet netmgr): политики по умолчанию и правила</p>
     <div id="job-slot"></div>
 
-    <div class="alert alert-warn">
-      Правила применяются с защитой от блокировки: если вовремя не подтвердить работу,
-      изменения автоматически отменяются и доступ к серверу восстанавливается.
+    <div class="panel">
+      ${switchRow("fw-forwarding", "IP-форвардинг",
+        `Пересылка пакетов между сетями (net.ipv4.ip_forward). Значение сохраняется в ${fw.sysctl_file}`,
+        fw.forwarding)}
     </div>
 
     <div class="panel">
       <div class="panel-head">
         <div>
-          <h2>Политики по умолчанию</h2>
-          <p>Что делать с пакетами, не подошедшим ни под одно правило. Внимание: политика «отбросить» для «к серверу» закрывает доступ ко всему, что не разрешено явно (панель, SSH).</p>
+          <h2>NAT (маскарад)</h2>
+          <p>Исходящий трафик подставляет адрес выбранного интерфейса. Выберите интерфейсы, через которые выходят в интернет (WAN).</p>
         </div>
+        <label class="switch">
+          <input type="checkbox" id="fw-nat" ${fw.nat_enabled ? "checked" : ""}>
+          <span class="slider"></span>
+        </label>
       </div>
       <div class="form-grid">
-        <div class="field">
-          <label for="pol-input">Входящий трафик (к серверу)</label>
-          <select id="pol-input">
-            <option value="accept" ${work.input_policy === "accept" ? "selected" : ""}>разрешить</option>
-            <option value="drop" ${work.input_policy === "drop" ? "selected" : ""}>отбросить</option>
-          </select>
-          <div class="help">input: запросы к самому серверу (панель, SSH, DNS и т.п.)</div>
-        </div>
-        <div class="field">
-          <label for="pol-forward">Транзитный трафик</label>
-          <select id="pol-forward">
-            <option value="accept" ${work.forward_policy === "accept" ? "selected" : ""}>разрешить</option>
-            <option value="drop" ${work.forward_policy === "drop" ? "selected" : ""}>отбросить</option>
-          </select>
-          <div class="help">forward: пакеты, идущие через сервер между сетями (маршрутизация)</div>
-        </div>
-        <div class="field">
-          <label for="pol-output">Исходящий трафик (от сервера)</label>
-          <select id="pol-output">
-            <option value="accept" ${work.output_policy === "accept" ? "selected" : ""}>разрешить</option>
-            <option value="drop" ${work.output_policy === "drop" ? "selected" : ""}>отбросить</option>
-          </select>
-          <div class="help">output: соединения, инициированные самим сервером</div>
-        </div>
+        ${names.map((n) => `
+          <label class="check">
+            <input type="checkbox" class="nat-iface" value="${esc(n)}" ${(fw.nat_interfaces || []).includes(n) ? "checked" : ""}>
+            ${esc(n)}
+          </label>`).join("")}
+      </div>
+      <div class="row" style="margin-top:16px">
+        <button class="btn btn-primary" id="nat-save" type="button">Применить</button>
+        <span class="muted small">Изменения применяются сразу и сохраняются после перезагрузки</span>
       </div>
     </div>
 
     <div class="panel">
-      <div class="panel-head">
-        <div>
-          <h2>Правила</h2>
-          <p>Проверяются сверху вниз, первое подошедшее правило решает судьбу пакета</p>
-        </div>
-        <div class="row">
-          <button class="btn" id="filter-reset" type="button">Сбросить правки</button>
-          <button class="btn" id="fr-add" type="button">Добавить правило</button>
-          <button class="btn btn-primary" id="filter-apply" type="button">Применить</button>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>№</th><th>Имя</th><th>Направление</th><th>Действие</th><th>Протокол</th><th>Источник</th><th>Назначение</th><th>Интерфейс</th><th></th></tr>
-          </thead>
-          <tbody>
-            ${work.rules.length ? work.rules.map(rulesRow).join("") : '<tr><td colspan="9" class="muted">Правил нет — работает только политика по умолчанию</td></tr>'}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <div>
-          <h2>Базовые правила</h2>
-          <p>Всегда присутствуют в цепочках и не отключаются</p>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Правило</th><th>Что делает</th></tr></thead>
-          <tbody>
-            ${(data.base_rules || []).map((b) => `<tr><td><strong>${esc(b.title)}</strong></td><td class="muted">${esc(b.detail)}</td></tr>`).join("")}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <div>
-          <h2>Правила nftables</h2>
-          <p>Как набор выглядит в синтаксисе nftables (текущее применённое состояние)</p>
-        </div>
-      </div>
-      <pre class="code">${esc(data.rendered_rules)}</pre>
+      <div class="panel-head"><div><h2>Правила nftables</h2><p>Текущее применённое состояние</p></div></div>
+      <pre class="code">${esc(fw.rendered_rules)}</pre>
     </div>`;
 
   mountJobNotice();
 
-  const collect = () => {
-    work.input_policy = $("#pol-input").value;
-    work.forward_policy = $("#pol-forward").value;
-    work.output_policy = $("#pol-output").value;
-    return work;
-  };
-
-  $("#filter-apply").addEventListener("click", async () => {
+  $("#fw-forwarding").addEventListener("change", async (e) => {
     try {
-      const res = await api("/api/firewall/filter", { method: "PUT", body: collect() });
-      afterApply(res);
+      await api("/api/firewall/forwarding", { method: "PUT", body: { enabled: e.target.checked } });
+      toast(e.target.checked ? "IP-форвардинг включён" : "IP-форвардинг выключен");
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      toast(err.message, "err");
+    }
+  });
+
+  $("#nat-save").addEventListener("click", async () => {
+    const enabled = $("#fw-nat").checked;
+    const selected = $$(".nat-iface:checked").map((i) => i.value);
+    if (enabled && selected.length === 0) {
+      toast("Выберите хотя бы один интерфейс для NAT", "err");
+      return;
+    }
+    try {
+      await api("/api/firewall/nat", { method: "PUT", body: { enabled, interfaces: selected } });
+      toast("Настройки NAT применены");
       render();
     } catch (err) {
       toast(err.message, "err");
     }
   });
-
-  $("#filter-reset").addEventListener("click", () => {
-    toast("Правки сброшены");
-    render();
-  });
-
-  $("#fr-add").addEventListener("click", () => {
-    openRuleModal({ direction: "input", action: "accept", protocol: "tcp", enabled: true }, names, (rule) => {
-      work.rules.push(rule);
-      render();
-    });
-  });
-
-  $$("[data-fr-edit]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = parseInt(btn.getAttribute("data-fr-edit"), 10);
-      openRuleModal(work.rules[idx], names, (rule) => {
-        rule.id = work.rules[idx].id;
-        work.rules[idx] = rule;
-        render();
-      });
-    });
-  });
-
-  $$("[data-fr-del]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = parseInt(btn.getAttribute("data-fr-del"), 10);
-      confirmDialog("Удаление правила",
-        `Удалить правило «${work.rules[idx].name}»? Не забудьте применить изменения.`,
-        () => {
-          work.rules.splice(idx, 1);
-          render();
-        });
-    });
-  });
-
-  $$("[data-fr-up]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = parseInt(btn.getAttribute("data-fr-up"), 10);
-      if (idx > 0) {
-        const tmp = work.rules[idx - 1];
-        work.rules[idx - 1] = work.rules[idx];
-        work.rules[idx] = tmp;
-        render();
-      }
-    });
-  });
-
-  $$("[data-fr-down]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = parseInt(btn.getAttribute("data-fr-down"), 10);
-      if (idx < work.rules.length - 1) {
-        const tmp = work.rules[idx + 1];
-        work.rules[idx + 1] = work.rules[idx];
-        work.rules[idx] = tmp;
-        render();
-      }
-    });
-  });
 }
 
-function openRuleModal(rule, names, onSave) {
-  const isNew = !rule.id;
-  const body = el(`
-    <div>
-      <div class="form-grid">
-        <div class="field">
-          <label for="r-name">Название правила</label>
-          <input id="r-name" value="${esc(rule.name || "")}" placeholder="Разрешить SSH из офиса">
-        </div>
-        <div class="field">
-          <label for="r-direction">Направление</label>
-          <select id="r-direction">
-            <option value="input" ${rule.direction === "input" ? "selected" : ""}>к серверу (input)</option>
-            <option value="forward" ${rule.direction === "forward" ? "selected" : ""}>транзит (forward)</option>
-            <option value="output" ${rule.direction === "output" ? "selected" : ""}>от сервера (output)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="r-action">Действие</label>
-          <select id="r-action">
-            <option value="accept" ${rule.action === "accept" ? "selected" : ""}>разрешить</option>
-            <option value="drop" ${rule.action === "drop" ? "selected" : ""}>отбросить (молча)</option>
-            <option value="reject" ${rule.action === "reject" ? "selected" : ""}>отклонить (с ответом)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="r-proto">Протокол</label>
-          <select id="r-proto">
-            <option value="" ${!rule.protocol ? "selected" : ""}>любой</option>
-            <option value="tcp" ${rule.protocol === "tcp" ? "selected" : ""}>tcp</option>
-            <option value="udp" ${rule.protocol === "udp" ? "selected" : ""}>udp</option>
-            <option value="icmp" ${rule.protocol === "icmp" ? "selected" : ""}>icmp (ping, IPv4)</option>
-            <option value="icmpv6" ${rule.protocol === "icmpv6" ? "selected" : ""}>icmpv6 (IPv6)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="r-src">Адрес источника</label>
-          <input id="r-src" value="${esc(rule.src_address || "")}" placeholder="192.168.1.0/24 — пусто, если любой">
-        </div>
-        <div class="field">
-          <label for="r-dst">Адрес назначения</label>
-          <input id="r-dst" value="${esc(rule.dst_address || "")}" placeholder="— пусто, если любой">
-        </div>
-        <div class="field">
-          <label for="r-sport">Порты источника</label>
-          <input id="r-sport" value="${esc(rule.src_port || "")}" placeholder="1024-65535 или 80,443">
-        </div>
-        <div class="field">
-          <label for="r-dport">Порты назначения</label>
-          <input id="r-dport" value="${esc(rule.dst_port || "")}" placeholder="22 или 80,443,8000-8010">
-        </div>
-        <div class="field">
-          <label for="r-iface">Интерфейс</label>
-          <select id="r-iface">
-            <option value="">любой</option>
-            ${names.map((n) => `<option value="${esc(n)}" ${rule.interface === n ? "selected" : ""}>${esc(n)}</option>`).join("")}
-          </select>
-          <div class="help">Для направления «к серверу» — входящий, для «от сервера» — исходящий</div>
-        </div>
-      </div>
-      <label class="check"><input type="checkbox" id="r-enabled" ${rule.enabled ? "checked" : ""}> Правило включено</label>
-    </div>`);
+/* ================= Управление ================= */
 
-  openModal(isNew ? "Новое правило" : `Правило «${rule.name}»`, body, [
-    { label: "Отмена", onClick: closeModal },
-    {
-      label: "Сохранить",
-      primary: true,
-      onClick: (root) => {
-        const payload = {
-          id: rule.id || "",
-          name: $("#r-name", root).value.trim(),
-          enabled: $("#r-enabled", root).checked,
-          direction: $("#r-direction", root).value,
-          action: $("#r-action", root).value,
-          protocol: $("#r-proto", root).value,
-          src_address: $("#r-src", root).value.trim(),
-          dst_address: $("#r-dst", root).value.trim(),
-          src_port: $("#r-sport", root).value.trim(),
-          dst_port: $("#r-dport", root).value.trim(),
-          interface: $("#r-iface", root).value,
-        };
-        if (!payload.name) {
-          toast("Укажите название правила", "err");
-          return;
-        }
-        closeModal();
-        onSave(payload);
-      },
-    },
-  ]);
-}
-
-/* ---------------- журнал ---------------- */
-
-async function renderLog() {
-  const data = await api("/api/audit");
-  const rows = (data.entries || []).map((line) => {
-    const parts = line.split("\t");
-    const fields = {};
-    parts.slice(1).forEach((p) => {
-      const idx = p.indexOf("=");
-      if (idx > 0) fields[p.slice(0, idx)] = p.slice(idx + 1);
-    });
-    return { ts: parts[0], user: fields.user, ip: fields.ip, action: fields.action, detail: fields.detail };
-  });
-
+async function renderAdmin() {
   $("#view").innerHTML = `
-    <h1>Журнал действий</h1>
-    <p class="subtitle">Аудит изменений конфигурации, последние ${rows.length} записей</p>
-    <div class="panel">
+    <div id="job-slot"></div>
+    <div class="panel" style="max-width:560px">
+      <div class="panel-head"><div><h2>Пароль администратора</h2><p>Учётная запись ${esc(state.user)}</p></div></div>
+      <form id="pw-form">
+        <div class="form-grid">
+          ${fld("pw-current", "Текущий пароль", "", { type: "password" })}
+          ${fld("pw-new", "Новый пароль", "", { type: "password", help: "Не менее 12 символов" })}
+          ${fld("pw-repeat", "Повторите новый пароль", "", { type: "password" })}
+        </div>
+        <div id="pw-error"></div>
+        <button class="btn btn-primary" type="submit" style="margin-top:14px">Сменить пароль</button>
+      </form>
+    </div>
+
+    <div class="panel" style="max-width:560px">
+      <div class="panel-head"><div><h2>Система</h2></div></div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Время (UTC)</th><th>Пользователь</th><th>IP</th><th>Действие</th><th>Детали</th></tr></thead>
           <tbody>
-            ${rows.length ? rows.map((r) => `
-              <tr>
-                <td class="mono">${esc(r.ts)}</td>
-                <td>${esc(r.user)}</td>
-                <td class="mono">${esc(r.ip)}</td>
-                <td><span class="badge badge-accent">${esc(r.action)}</span></td>
-                <td>${esc(r.detail)}</td>
-              </tr>`).join("") : '<tr><td colspan="5" class="muted">Журнал пуст</td></tr>'}
+            <tr><td class="muted">Версия</td><td class="mono">${esc(state.version || "")}</td></tr>
+            <tr><td class="muted">Конфигурация</td><td class="mono">/etc/netmgr/config.json</td></tr>
+            <tr><td class="muted">Состояние файрвола</td><td class="mono">/var/lib/netmgr/state.json</td></tr>
+            <tr><td class="muted">Журнал аудита</td><td class="mono">/var/log/netmgr/audit.log</td></tr>
           </tbody>
         </table>
       </div>
-    </div>`;
-}
-
-/* ---------------- пароль ---------------- */
-
-async function renderPassword() {
-  const view = $("#view");
-  view.innerHTML = `
-    <h1>Смена пароля</h1>
-    <p class="subtitle">Пароль администратора ${esc(state.user)}</p>
-    <div class="panel" style="max-width:520px">
-      <form id="pw-form">
-        <div class="field">
-          <label for="pw-current">Текущий пароль</label>
-          <input id="pw-current" type="password" autocomplete="current-password" required>
-        </div>
-        <div class="field">
-          <label for="pw-new">Новый пароль</label>
-          <input id="pw-new" type="password" autocomplete="new-password" required>
-          <div class="help">Не менее 12 символов</div>
-        </div>
-        <div class="field">
-          <label for="pw-repeat">Повторите новый пароль</label>
-          <input id="pw-repeat" type="password" autocomplete="new-password" required>
-        </div>
-        <div id="pw-error"></div>
-        <button class="btn btn-primary" type="submit">Сменить пароль</button>
-      </form>
     </div>`;
 
   $("#pw-form").addEventListener("submit", async (e) => {
@@ -1257,15 +1442,50 @@ async function renderPassword() {
   });
 }
 
-/* ---------------- маршрутизация страниц ---------------- */
+/* ================= Журнал ================= */
+
+async function renderLog() {
+  const data = await api("/api/audit");
+  const rows = (data.entries || []).map((line) => {
+    const parts = line.split("\t");
+    const fields = {};
+    parts.slice(1).forEach((p) => {
+      const idx = p.indexOf("=");
+      if (idx > 0) fields[p.slice(0, idx)] = p.slice(idx + 1);
+    });
+    return { ts: parts[0], user: fields.user, ip: fields.ip, action: fields.action, detail: fields.detail };
+  });
+
+  $("#view").innerHTML = `
+    <p class="page-sub">Аудит изменений конфигурации, последние ${rows.length} записей</p>
+    <div class="panel">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Время (UTC)</th><th>Пользователь</th><th>IP</th><th>Действие</th><th>Детали</th></tr></thead>
+          <tbody>
+            ${rows.length ? rows.map((r) => `
+              <tr>
+                <td class="mono">${esc(r.ts)}</td>
+                <td>${esc(r.user)}</td>
+                <td class="mono">${esc(r.ip)}</td>
+                <td><span class="badge badge-accent">${esc(r.action)}</span></td>
+                <td>${esc(r.detail)}</td>
+              </tr>`).join("") : '<tr><td colspan="5" class="muted">Журнал пуст</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+/* ================= маршрутизация страниц ================= */
 
 const routes = {
-  "/overview": renderOverview,
-  "/interfaces": renderInterfaces,
-  "/filter": renderFilter,
-  "/firewall": renderFirewall,
-  "/log": renderLog,
-  "/password": renderPassword,
+  "/dashboard": { title: "Мониторинг", render: renderDashboard },
+  "/interfaces": { title: "Интерфейсы", render: renderInterfaces },
+  "/filter": { title: "Межсетевой экран", render: renderFilter },
+  "/routing": { title: "Маршрутизация и NAT", render: renderRouting },
+  "/admin": { title: "Управление", render: renderAdmin },
+  "/log": { title: "Журнал", render: renderLog },
 };
 
 async function render() {
@@ -1274,15 +1494,17 @@ async function render() {
     return;
   }
   setChrome(true);
-  const path = (location.hash || "#/overview").slice(1);
-  const handler = routes[path] || renderOverview;
+  const path = (location.hash || "#/dashboard").slice(1);
+  const page = routes[path] || routes["/dashboard"];
+  $("#page-title").textContent = page.title;
 
   $$("#nav a").forEach((a) => {
     a.classList.toggle("active", a.getAttribute("href") === "#" + path);
   });
 
   try {
-    await handler();
+    await page.render();
+    bindTabs();
     mountJobNotice();
   } catch (err) {
     $("#view").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
@@ -1291,7 +1513,7 @@ async function render() {
 
 window.addEventListener("hashchange", render);
 
-/* ---------------- запуск ---------------- */
+/* ================= запуск ================= */
 
 async function boot() {
   $("#logout-btn").addEventListener("click", async () => {
@@ -1308,7 +1530,7 @@ async function boot() {
     updateCountdown();
     if (state.activeJob && new Date(state.activeJob.expiresAt) < new Date()) {
       state.activeJob = null;
-      toast("Настройки не подтверждены — выполнен автоматический откат");
+      toast("Изменения не подтверждены — выполнен автоматический откат");
       render();
     }
   }, 1000);
@@ -1317,6 +1539,7 @@ async function boot() {
     const sess = await api("/api/session");
     state.user = sess.user;
     state.csrf = sess.csrf_token;
+    state.version = sess.version || "";
     $("#footer-version").textContent = sess.version ? "v" + sess.version : "";
     render();
   } catch (e) {

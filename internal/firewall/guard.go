@@ -15,6 +15,7 @@ type Job struct {
 	Status    string    `json:"status"` // pending | confirmed | reverted
 	Output    string    `json:"output,omitempty"`
 	prev      *State    // состояние до применения
+	timer     *time.Timer
 }
 
 // Guard применяет изменения файрвола с защитой от блокировки доступа:
@@ -35,24 +36,46 @@ type Guard struct {
 
 // Arm применяет новое состояние (вызывается снаружи до вызова Arm)
 // и планирует возврат к состоянию prev, если работа не подтверждена.
+// Серия изменений продлевает уже ожидающую задачу: откат (если его не
+// подтвердить) вернёт систему к состоянию до начала серии правок.
 func (g *Guard) Arm(name string, prev *State) *Job {
 	if g.RevertSeconds <= 0 {
 		g.RevertSeconds = 90
 	}
-	snapshot := *prev
-
-	job := &Job{
-		ID:        fmt.Sprintf("fw-%d", time.Now().UnixNano()),
-		Name:      name,
-		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(time.Duration(g.RevertSeconds) * time.Second),
-		Status:    "pending",
-		prev:      &snapshot,
-	}
+	delay := time.Duration(g.RevertSeconds) * time.Second
 
 	g.mu.Lock()
 	if g.jobs == nil {
 		g.jobs = make(map[string]*Job)
+	}
+	// Уже есть ожидающее подтверждения изменение — продлеваем его таймер,
+	// сохраняя исходный снимок состояния (до первой правки серии).
+	for _, j := range g.jobs {
+		if j.Status == "pending" {
+			j.ExpiresAt = time.Now().Add(delay)
+			if j.timer != nil {
+				j.timer.Stop()
+			}
+			id := j.ID
+			j.timer = time.AfterFunc(delay, func() { g.autoRevert(id) })
+			jobCopy := *j
+			g.mu.Unlock()
+			if g.OnChange != nil {
+				g.OnChange("firewall.apply",
+					fmt.Sprintf("%s (продление автоската через %d с)", name, g.RevertSeconds))
+			}
+			return &jobCopy
+		}
+	}
+
+	snapshot := *prev
+	job := &Job{
+		ID:        fmt.Sprintf("fw-%d", time.Now().UnixNano()),
+		Name:      name,
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(delay),
+		Status:    "pending",
+		prev:      &snapshot,
 	}
 	g.jobs[job.ID] = job
 	for id, j := range g.jobs {
@@ -60,17 +83,16 @@ func (g *Guard) Arm(name string, prev *State) *Job {
 			delete(g.jobs, id)
 		}
 	}
+	id := job.ID
+	job.timer = time.AfterFunc(delay, func() { g.autoRevert(id) })
+	jobCopy := *job
 	g.mu.Unlock()
-
-	time.AfterFunc(time.Duration(g.RevertSeconds)*time.Second, func() {
-		g.autoRevert(job.ID)
-	})
 
 	if g.OnChange != nil {
 		g.OnChange("firewall.apply",
 			fmt.Sprintf("%s (автоскат через %d с)", name, g.RevertSeconds))
 	}
-	return job
+	return &jobCopy
 }
 
 // Confirm отменяет автоскат: правила подтверждены.

@@ -5,35 +5,70 @@ import (
 	"testing"
 )
 
-func TestParsePorts(t *testing.T) {
-	good := map[string][]PortSpec{
-		"22":         {{From: 22, To: 22}},
-		"80,443":     {{From: 80, To: 80}, {From: 443, To: 443}},
-		"8000-8010":  {{From: 8000, To: 8010}},
-		"80, 443":    {{From: 80, To: 80}, {From: 443, To: 443}},
-		"1,20-25,80": {{From: 1, To: 1}, {From: 20, To: 25}, {From: 80, To: 80}},
+func TestMaskPrefix(t *testing.T) {
+	cases := map[string]struct {
+		mask string
+		v4   bool
+		want int
+		bad  bool
+	}{
+		"полная маска /24":    {"255.255.255.0", true, 24, false},
+		"полная маска /32":    {"255.255.255.255", true, 32, false},
+		"префикс":             {"24", true, 24, false},
+		"префикс со слэшем":   {"/24", true, 24, false},
+		"нечётная маска":      {"255.255.0.255", true, 0, true},
+		"мусор":               {"abc", true, 0, true},
+		"превышение префикса": {"33", true, 0, true},
+		"ipv6 префикс":        {"64", false, 64, false},
 	}
-	for spec, want := range good {
-		got, err := ParsePorts(spec)
-		if err != nil {
-			t.Errorf("ParsePorts(%q): %v", spec, err)
-			continue
-		}
-		if len(got) != len(want) {
-			t.Errorf("ParsePorts(%q) = %v, ожидалось %v", spec, got, want)
-			continue
-		}
-		for i := range got {
-			if got[i] != want[i] {
-				t.Errorf("ParsePorts(%q)[%d] = %+v, ожидалось %+v", spec, i, got[i], want[i])
+	for name, tc := range cases {
+		got, err := maskPrefix(tc.mask, tc.v4)
+		if tc.bad {
+			if err == nil {
+				t.Errorf("%s: ожидалась ошибка", name)
 			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got (%d, %v), want %d", name, got, err, tc.want)
 		}
 	}
+}
 
-	bad := []string{"", "0", "70000", "abc", "10-5", "22,", ",22", "1-2-3", "-5"}
-	for _, spec := range bad {
-		if _, err := ParsePorts(spec); err == nil {
-			t.Errorf("ParsePorts(%q) должен был отклонить значение", spec)
+func TestSubnetCIDR(t *testing.T) {
+	cidr, prefix, err := subnetCIDR("192.0.2.5", "255.255.255.0")
+	if err != nil || cidr != "192.0.2.5/24" || prefix != 24 {
+		t.Errorf("subnetCIDR = (%q, %d, %v)", cidr, prefix, err)
+	}
+	if _, _, err := subnetCIDR("не-адрес", "24"); err == nil {
+		t.Error("ожидалась ошибка для некорректного адреса")
+	}
+}
+
+func TestPortRange(t *testing.T) {
+	cases := []struct {
+		op       string
+		from, to int
+		wantFrom int
+		wantTo   int
+		bad      bool
+	}{
+		{PortEq, 22, 0, 22, 22, false},
+		{PortLt, 1024, 0, 1, 1023, false},
+		{PortGt, 1024, 0, 1025, 65535, false},
+		{PortRange, 8000, 8010, 8000, 8010, false},
+		{PortAny, 0, 0, 0, 0, true},
+	}
+	for _, tc := range cases {
+		got, err := portRange(tc.op, tc.from, tc.to)
+		if tc.bad {
+			if err == nil {
+				t.Errorf("порт: оператор %s должен быть отклонён", tc.op)
+			}
+			continue
+		}
+		if err != nil || got.From != tc.wantFrom || got.To != tc.wantTo {
+			t.Errorf("порт: %s(%d,%d) = %+v, %v; want %d-%d", tc.op, tc.from, tc.to, got, err, tc.wantFrom, tc.wantTo)
 		}
 	}
 }
@@ -41,8 +76,11 @@ func TestParsePorts(t *testing.T) {
 func validRule() FilterRule {
 	return FilterRule{
 		ID: "fr-1", Name: "SSH", Enabled: true,
-		Direction: DirInput, Action: ActionAccept, Protocol: "tcp",
-		SrcAddress: "192.0.2.0/24", DstPort: "22",
+		Direction: DirInput, Action: ActionAccept,
+		SrcType: AddrSubnet, SrcIP: "192.0.2.0", SrcMask: "255.255.255.0",
+		DstType:   AddrAny,
+		Protocol:  ProtoTCP,
+		DstPortOp: PortEq, DstPortFrom: 22,
 	}
 }
 
@@ -57,28 +95,66 @@ func TestFilterRuleValidate(t *testing.T) {
 		"имя с кавычкой":    func(r *FilterRule) { r.Name = `evil" comment` },
 		"направление":       func(r *FilterRule) { r.Direction = "sideways" },
 		"действие":          func(r *FilterRule) { r.Action = "masquerade" },
-		"протокол":          func(r *FilterRule) { r.Protocol = "gre" },
-		"порты без tcp/udp": func(r *FilterRule) { r.Protocol = "icmp" },
-		"мусорные порты":    func(r *FilterRule) { r.DstPort = "http" },
-		"мусорный адрес":    func(r *FilterRule) { r.SrcAddress = "сеть" },
+		"интерфейс":         func(r *FilterRule) { r.Interface = "bad iface" },
+		"тип адреса":        func(r *FilterRule) { r.SrcType = "broadcast" },
+		"мусорный IP":       func(r *FilterRule) { r.SrcIP = "сеть" },
+		"мусорная маска":    func(r *FilterRule) { r.SrcMask = "abc" },
+		"подсеть без маски": func(r *FilterRule) { r.SrcMask = "" },
 		"смешанные семейства": func(r *FilterRule) {
-			r.SrcAddress = "192.0.2.1"
-			r.DstAddress = "2001:db8::1"
+			r.DstType = AddrHost
+			r.DstIP = "2001:db8::1"
+		},
+		"протокол": func(r *FilterRule) { r.Protocol = "sctp" },
+		"custom без кода": func(r *FilterRule) {
+			r.Protocol = ProtoCustom
+			r.ProtocolCode = 300
+			r.DstPortOp = PortAny
+			r.DstPortFrom = 0
+		},
+		"порты без tcp/udp":  func(r *FilterRule) { r.Protocol = ProtoESP },
+		"порт вне диапазона": func(r *FilterRule) { r.DstPortFrom = 70000 },
+		"lt с портом 1": func(r *FilterRule) {
+			r.DstPortOp = PortLt
+			r.DstPortFrom = 1
+		},
+		"range с перевёртом": func(r *FilterRule) {
+			r.DstPortOp = PortRange
+			r.DstPortFrom = 9000
+			r.DstPortTo = 8000
 		},
 		"icmp с IPv6": func(r *FilterRule) {
-			r.Protocol = "icmp"
-			r.DstPort = ""
-			r.SrcAddress = "2001:db8::1"
+			r.Protocol = ProtoICMP
+			r.DstPortOp = PortAny
+			r.DstPortFrom = 0
+			r.SrcType = AddrHost
+			r.SrcIP = "2001:db8::1"
+			r.SrcMask = ""
 		},
 		"icmpv6 с IPv4": func(r *FilterRule) {
-			r.Protocol = "icmpv6"
-			r.DstPort = ""
-			r.SrcAddress = "192.0.2.1"
+			r.Protocol = ProtoICMPv6
+			r.DstPortOp = PortAny
+			r.DstPortFrom = 0
 		},
-		"интерфейс": func(r *FilterRule) { r.Interface = "bad iface" },
+		"неизвестный тип ICMP": func(r *FilterRule) {
+			r.Protocol = ProtoICMP
+			r.DstPortOp = PortAny
+			r.DstPortFrom = 0
+			r.ICMPType = "unreachable-x"
+		},
+		"тип ICMP не для icmp": func(r *FilterRule) {
+			r.ICMPType = ICMPEchoRequest
+		},
+		"ручной тип ICMP вне диапазона": func(r *FilterRule) {
+			r.Protocol = ProtoICMP
+			r.DstPortOp = PortAny
+			r.DstPortFrom = 0
+			r.ICMPType = ICMPManual
+			r.ICMPTypeCode = 300
+		},
 	}
 	for name, mutate := range cases {
 		r := validRule()
+		r.ICMPCode = nil
 		mutate(&r)
 		if err := r.Validate(); err == nil {
 			t.Errorf("%s: правило должно быть отклонено", name)
@@ -87,9 +163,11 @@ func TestFilterRuleValidate(t *testing.T) {
 }
 
 func TestFilterStateValidate(t *testing.T) {
+	r := validRule()
+	r.ICMPCode = nil
 	st := FilterState{
 		InputPolicy: PolicyDrop, ForwardPolicy: PolicyDrop, OutputPolicy: PolicyAccept,
-		Rules: []FilterRule{validRule()},
+		Rules: []FilterRule{r},
 	}
 	if err := st.Validate(); err != nil {
 		t.Errorf("корректное состояние отклонено: %v", err)
@@ -107,7 +185,8 @@ func TestFilterStateValidate(t *testing.T) {
 	}
 }
 
-func TestRenderFilterChains(t *testing.T) {
+func TestRenderFilterRules(t *testing.T) {
+	code := 3
 	st := &State{
 		Filter: FilterState{
 			InputPolicy:   PolicyDrop,
@@ -116,17 +195,48 @@ func TestRenderFilterChains(t *testing.T) {
 			Rules: []FilterRule{
 				{
 					ID: "fr-1", Name: "Панель", Enabled: true,
-					Direction: DirInput, Action: ActionAccept, Protocol: "tcp",
-					DstPort: "443",
+					Direction: DirInput, Action: ActionAccept,
+					SrcType: AddrAny, DstType: AddrAny,
+					Protocol: ProtoTCP, DstPortOp: PortEq, DstPortFrom: 443,
 				},
 				{
-					ID: "fr-2", Name: "Транзит", Enabled: true,
+					ID: "fr-2", Name: "SSH из офиса", Enabled: true,
+					Direction: DirInput, Action: ActionAccept,
+					SrcType: AddrSubnet, SrcIP: "192.0.2.0", SrcMask: "255.255.255.0",
+					DstType:  AddrAny,
+					Protocol: ProtoTCP, DstPortOp: PortEq, DstPortFrom: 22,
+				},
+				{
+					ID: "fr-3", Name: "Диапазон", Enabled: true,
 					Direction: DirForward, Action: ActionDrop,
-					SrcAddress: "198.51.100.0/24",
+					SrcType: AddrAny, DstType: AddrHost, DstIP: "198.51.100.7",
+					Protocol:  ProtoUDP,
+					SrcPortOp: PortGt, SrcPortFrom: 1023,
+					DstPortOp: PortRange, DstPortFrom: 8000, DstPortTo: 8010,
 				},
 				{
-					ID: "fr-3", Name: "Выключено", Enabled: false,
+					ID: "fr-4", Name: "ESP", Enabled: true,
+					Direction: DirForward, Action: ActionAccept,
+					SrcType: AddrAny, DstType: AddrAny,
+					Protocol: ProtoESP,
+				},
+				{
+					ID: "fr-5", Name: "Свой протокол", Enabled: true,
+					Direction: DirForward, Action: ActionAccept,
+					SrcType: AddrAny, DstType: AddrAny,
+					Protocol: ProtoCustom, ProtocolCode: code,
+				},
+				{
+					ID: "fr-6", Name: "Ping", Enabled: true,
+					Direction: DirInput, Action: ActionAccept,
+					SrcType: AddrAny, DstType: AddrAny,
+					Protocol: ProtoICMP, ICMPType: ICMPEchoRequest,
+				},
+				{
+					ID: "fr-7", Name: "Выключено", Enabled: false,
 					Direction: DirOutput, Action: ActionDrop,
+					SrcType: AddrAny, DstType: AddrAny,
+					Protocol: ProtoAny,
 				},
 			},
 		},
@@ -141,41 +251,47 @@ func TestRenderFilterChains(t *testing.T) {
 		"ct state invalid drop",
 		`iifname "lo" accept`,
 		"udp sport 67 udp dport 68 accept",
-		"icmpv6 type { nd-router-solicit",
 		`tcp dport 443 accept comment "netmgr:rule:fr-1"`,
-		`ip saddr 198.51.100.0/24 drop comment "netmgr:rule:fr-2"`,
+		`ip saddr 192.0.2.0/24 tcp dport 22 accept comment "netmgr:rule:fr-2"`,
+		`ip daddr 198.51.100.7 udp sport 1024-65535 udp dport 8000-8010 drop comment "netmgr:rule:fr-3"`,
+		`meta l4proto esp accept comment "netmgr:rule:fr-4"`,
+		`meta l4proto 3 accept comment "netmgr:rule:fr-5"`,
+		`icmp type echo-request accept comment "netmgr:rule:fr-6"`,
 	} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("в правилах нет %q\n%s", want, rules)
 		}
 	}
-	if strings.Contains(rules, "fr-3") {
+	if strings.Contains(rules, "fr-7") {
 		t.Errorf("выключенное правило попало в набор:\n%s", rules)
 	}
 }
 
-func TestRenderFilterPortsAndIPv6(t *testing.T) {
+func TestRenderICMPv6Manual(t *testing.T) {
+	code := 1
 	st := &State{
 		Filter: FilterState{
 			InputPolicy: PolicyAccept, ForwardPolicy: PolicyAccept, OutputPolicy: PolicyAccept,
 			Rules: []FilterRule{
 				{
-					ID: "fr-1", Name: "Диапазон", Enabled: true,
-					Direction: DirInput, Action: ActionAccept, Protocol: "udp",
-					SrcPort: "1024-65535", DstPort: "53,123",
+					ID: "fr-1", Name: "ND", Enabled: true,
+					Direction: DirInput, Action: ActionAccept,
+					SrcType: AddrAny, DstType: AddrAny,
+					Protocol: ProtoICMPv6, ICMPType: ICMPNeighSolicit,
 				},
 				{
-					ID: "fr-2", Name: "IPv6", Enabled: true,
-					Direction: DirOutput, Action: ActionReject, Protocol: "icmpv6",
-					SrcAddress: "2001:db8::/32",
+					ID: "fr-2", Name: "Ручной тип", Enabled: true,
+					Direction: DirInput, Action: ActionDrop,
+					SrcType: AddrAny, DstType: AddrAny,
+					Protocol: ProtoICMPv6, ICMPType: ICMPManual, ICMPTypeCode: 128, ICMPCode: &code,
 				},
 			},
 		},
 	}
 	rules := RenderState(st)
 	for _, want := range []string{
-		"udp sport { 1024-65535 } udp dport { 53, 123 } accept",
-		`ip6 saddr 2001:db8::/32 meta l4proto icmpv6 reject comment "netmgr:rule:fr-2"`,
+		`icmpv6 type nd-neighbor-solicit accept comment "netmgr:rule:fr-1"`,
+		`icmpv6 type 128 icmpv6 code 1 drop comment "netmgr:rule:fr-2"`,
 	} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("в правилах нет %q\n%s", want, rules)
