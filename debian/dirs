@@ -1,0 +1,3 @@
+etc/netmgr
+var/lib/netmgr
+var/log/netmgr
