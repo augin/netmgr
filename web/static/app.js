@@ -116,7 +116,7 @@ function openLabelModal(name, labels, onSave) {
     <div class="form-grid">
       ${fld("lb-name", "Название интерфейса", current, { help: "Например: WAN, LAN, DMZ. Имя устройства: " + name })}
     </div>
-    <div class="row" style="margin-top:10px">
+    <div class="row mt-10">
       ${LABEL_PRESETS.map((p) => `<button class="btn btn-sm" data-preset="${esc(p)}" type="button">${esc(p)}</button>`).join("")}
     </div>
   </div>`);
@@ -133,8 +133,10 @@ function openLabelModal(name, labels, onSave) {
       label: "Сохранить",
       primary: true,
       onClick: (root) => {
+        // Значение читаем до закрытия: closeModal стирает форму.
+        const value = $("#lb-name", root).value.trim();
         closeModal();
-        onSave($("#lb-name", root).value.trim());
+        onSave(value);
       },
     },
   ]);
@@ -268,7 +270,7 @@ function showLogin() {
           ${fld("login-user", "Пользователь", "")}
           ${fld("login-pass", "Пароль", "", { type: "password" })}
           <div id="login-error"></div>
-          <button class="btn btn-primary" type="submit" style="width:100%;margin-top:12px">Войти</button>
+          <button class="btn btn-primary btn-block" type="submit">Войти</button>
         </form>
       </div>
     </div>`);
@@ -630,7 +632,7 @@ function openIfaceModal(cfg, exists) {
       ${fld("f-gateway", "Шлюз по умолчанию", cfg.gateway || "")}
       ${fld("f-dns", "DNS-серверы", (cfg.dns || []).join(" "), { help: "Через пробел: 1.1.1.1 8.8.8.8" })}
     </div>
-    <div class="checks" style="margin:14px 0 6px">
+    <div class="checks my-14">
       ${chk("f-auto", "auto — поднимать интерфейс при загрузке", cfg.auto)}
       ${chk("f-hotplug", "allow-hotplug — поднимать при подключении кабеля", cfg.allow_hotplug)}
     </div>
@@ -695,7 +697,7 @@ function openIfaceModal(cfg, exists) {
 // Редактор дополнительных IP-адресов: список ip/префикс, шлюз, комментарий.
 function openExtraIpsModal(cfg, name, onBack) {
   const rowHtml = (a) => `
-    <div class="addr-row extra-ip-row" style="grid-template-columns: 1.2fr 1fr 1.3fr auto; margin-bottom:10px">
+    <div class="addr-row extra-ip-row">
       <input class="x-ip" placeholder="IP-адрес/префикс (10.0.0.5/24)" value="${esc(a.address || "")}">
       <input class="x-gw" placeholder="Шлюз (необязательно)" value="${esc(a.gateway || "")}">
       <input class="x-comment" placeholder="Комментарий" value="${esc(a.comment || "")}">
@@ -882,7 +884,7 @@ async function renderFilter() {
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th style="width:42px"></th><th>№</th><th>Имя</th><th>Интерфейс</th><th>Действие</th><th>Источник</th><th>Назначение</th><th>Протокол</th><th></th></tr>
+            <tr><th class="col-switch"></th><th>№</th><th>Имя</th><th>Интерфейс</th><th>Действие</th><th>Источник</th><th>Назначение</th><th>Протокол</th><th></th></tr>
           </thead>
           <tbody>
             ${rules.length ? rules.map((r, idx) => ruleRow(r, idx)).join("") : '<tr><td colspan="9" class="muted">Правил нет — работает только политика пакетного фильтра</td></tr>'}
@@ -1156,7 +1158,7 @@ function openRuleModal(rule, names, onSave) {
   const servicesHtml = SERVICES.map(([v, l]) => `<option value="svc:${esc(v)}" ${"svc:" + v === protoValue ? "selected" : ""}>${esc(l)}</option>`).join("");
 
   const body = el(`<div>
-    <div class="checks" style="margin-bottom:12px">
+    <div class="checks mb-12">
       ${chk("r-enabled", "Включить правило", r.enabled)}
     </div>
     <div class="form-grid">
@@ -1169,7 +1171,7 @@ function openRuleModal(rule, names, onSave) {
     ${addrGroup("r-src", "IP-адрес источника", r.src_type, r.src_ip, r.src_mask)}
     ${addrGroup("r-dst", "IP-адрес назначения", r.dst_type, r.dst_ip, r.dst_mask)}
 
-    <div class="form-grid" style="margin-top:16px">
+    <div class="form-grid mt-16">
       <div class="field wide">
         <select id="r-proto">
           <option value="any" ${protoValue === "any" ? "selected" : ""}>Любой</option>
@@ -1204,7 +1206,7 @@ function openRuleModal(rule, names, onSave) {
     ${portGroup("r-sport", "Номер порта источника", r.src_port_op, r.src_port_from, r.src_port_to)}
     ${portGroup("r-dport", "Номер порта назначения", r.dst_port_op, r.dst_port_from, r.dst_port_to)}
 
-    ${isNew ? `<div class="form-grid" style="margin-top:16px">
+    ${isNew ? `<div class="form-grid mt-16">
       ${sel("r-position", "Приоритет", "top", [["top", "Начало"], ["bottom", "Конец"]], { help: "Позиция правила в списке" })}
     </div>` : ""}
   </div>`);
@@ -1349,7 +1351,7 @@ async function renderPortForwards() {
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th style="width:42px"></th><th>Описание</th><th>Интерфейс</th><th>Протокол</th><th>Внешний порт</th><th>Внутренний адрес</th><th>Внутренний порт</th><th></th></tr>
+            <tr><th class="col-switch"></th><th>Описание</th><th>Интерфейс</th><th>Протокол</th><th>Внешний порт</th><th>Внутренний адрес</th><th>Внутренний порт</th><th></th></tr>
           </thead>
           <tbody>
             ${(fw.port_forwards || []).length ? fw.port_forwards.map((p) => `
@@ -1441,7 +1443,7 @@ function openPfModal(pf, names) {
   const isNew = !pf;
   const p = pf || { enabled: true, protocol: "tcp" };
   const body = el(`<div>
-    <div class="checks" style="margin-bottom:12px">
+    <div class="checks mb-12">
       ${chk("p-enabled", "Включить правило", p.enabled)}
     </div>
     <div class="form-grid">
@@ -1524,7 +1526,7 @@ async function renderRouting() {
             ${esc(ifaceTitle(n))}
           </label>`).join("")}
       </div>
-      <div class="row" style="margin-top:16px">
+      <div class="row mt-16">
         <button class="btn btn-primary" id="nat-save" type="button">Применить</button>
         <span class="muted small">Изменения применяются сразу и сохраняются после перезагрузки</span>
       </div>
@@ -1569,7 +1571,7 @@ async function renderRouting() {
 async function renderAdmin() {
   $("#view").innerHTML = `
     <div id="job-slot"></div>
-    <div class="panel" style="max-width:560px">
+    <div class="panel panel-narrow">
       <div class="panel-head"><div><h2>Пароль администратора</h2><p>Учётная запись ${esc(state.user)}</p></div></div>
       <form id="pw-form">
         <div class="form-grid">
@@ -1578,11 +1580,11 @@ async function renderAdmin() {
           ${fld("pw-repeat", "Повторите новый пароль", "", { type: "password" })}
         </div>
         <div id="pw-error"></div>
-        <button class="btn btn-primary" type="submit" style="margin-top:14px">Сменить пароль</button>
+        <button class="btn btn-primary mt-14" type="submit">Сменить пароль</button>
       </form>
     </div>
 
-    <div class="panel" style="max-width:560px">
+    <div class="panel panel-narrow">
       <div class="panel-head"><div><h2>Система</h2></div></div>
       <div class="table-wrap">
         <table>

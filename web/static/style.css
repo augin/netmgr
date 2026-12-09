@@ -463,6 +463,17 @@ pre.code {
 
 .hidden { display: none !important; }
 
+/* утилиты (без inline-стилей — их блокирует CSP) */
+.mt-10 { margin-top: 10px; }
+.mt-14 { margin-top: 14px; }
+.mt-16 { margin-top: 16px; }
+.mb-12 { margin-bottom: 12px; }
+.my-14 { margin: 14px 0 6px; }
+.btn-block { width: 100%; margin-top: 12px; }
+.panel-narrow { max-width: 560px; }
+th.col-switch { width: 42px; }
+.extra-ip-row { grid-template-columns: 1.2fr 1fr 1.3fr auto; margin-bottom: 10px; }
+
 /* ---------- страница входа ---------- */
 .login-wrap {
   min-height: 100vh;

@@ -1,3 +1,12 @@
+netmgr (1.0.8-1) unstable; urgency=medium
+
+  * Исправлена ошибка переименования интерфейса: значение формы читалось
+    после закрытия модального окна (TypeError, форма зависала).
+  * Убраны inline-стили из шаблонов — их блокировал Content Security
+    Policy (style-src 'self'); вёрстка переведена на CSS-классы.
+
+ -- augin <augin@users.noreply.github.com>  Wed, 09 Dec 2026 20:05:00 +0300
+
 netmgr (1.0.7-1) unstable; urgency=medium
 
   * «Проброс портов» вынесен в отдельный пункт меню — раньше был только
