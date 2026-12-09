@@ -115,7 +115,7 @@ func List() []Addon {
 			Description: "Туннели с обфускацией: утилиты awg/awg-quick и модуль ядра (сборка из исходников, в репозиториях Debian отсутствует)",
 			Method:      MethodSource,
 			Binaries:    []string{"awg", "awg-quick"},
-			Note:        "Установка скачивает исходники с GitHub и собирает модуль ядра через DKMS — может занять несколько минут и требует заголовков ядра.",
+			Note:        "Установка по образцу awg-multi-script: заголовки ядра, модуль через DKMS под все ядра, утилиты из исходников апстрима. Требует git, make и доступа к github.com. Клиенты AWG 3.x — AmneziaVPN 5.0.1.5 и новее.",
 		},
 		{
 			ID:          "qrencode",
@@ -279,30 +279,95 @@ func apt(action string) string {
 	return "apt-get -o APT::Sandbox::User=root " + action
 }
 
+// scriptSource — установка AmneziaWG из исходников (по образцу
+// pumbaX/awg-multi-script): заголовки ядра, модуль через DKMS под все
+// ядра, утилиты из апстрима.
+const scriptSource = `set -x
+export DEBIAN_FRONTEND=noninteractive
+APT="apt-get -o APT::Sandbox::User=root"
+
+# 1. Инструменты сборки.
+$APT update
+$APT install -y --no-install-recommends git build-essential dkms pkg-config
+
+# 2. Заголовки ядра: точный пакет, затем метапакеты-фолбэки.
+K=$(uname -r)
+if [ ! -d "/lib/modules/$K/build" ]; then
+  arch=$(dpkg --print-architecture)
+  for p in "linux-headers-$K" "linux-headers-cloud-$arch" "linux-headers-$arch"; do
+    $APT install -y --no-install-recommends "$p" 2>/dev/null || continue
+    [ -d "/lib/modules/$K/build" ] && break
+  done
+fi
+if [ ! -d "/lib/modules/$K/build" ]; then
+  echo "НЕТ заголовков ядра $K — сборка модуля невозможна"
+  exit 1
+fi
+echo "Заголовки ядра $K: готовы"
+
+# 3. Модуль ядра (DKMS).
+MOD_REPO=https://github.com/amnezia-vpn/amneziawg-linux-kernel-module.git
+TAG=$(git ls-remote --tags --refs "$MOD_REPO" | awk -F/ '{print $NF}' | sort -V | tail -1)
+echo "Тег модуля: $TAG"
+rm -rf /usr/local/src/amneziawg-linux-kernel-module
+git clone --depth 1 --branch "$TAG" "$MOD_REPO" /usr/local/src/amneziawg-linux-kernel-module
+MOD_DIR=/usr/local/src/amneziawg-linux-kernel-module
+if [ ! -f "$MOD_DIR/src/dkms.conf" ]; then
+  echo "В теге нет src/dkms.conf — структура репозитория изменилась"
+  exit 1
+fi
+NAME=$(sed -n 's/^PACKAGE_NAME="\(.*\)"/\1/p' "$MOD_DIR/src/dkms.conf" | head -1)
+VER=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' "$MOD_DIR/src/dkms.conf" | head -1)
+NAME=${NAME:-amneziawg}
+VER=${VER:-1.0.0}
+echo "Модуль: $NAME $VER"
+
+dkms remove -m "$NAME" -v "$VER" --all >/dev/null 2>&1 || true
+make -C "$MOD_DIR/src" dkms-install
+dkms add -m "$NAME" -v "$VER" >/dev/null 2>&1 || true
+if ! dkms install -m "$NAME" -v "$VER" -k "$K" --force; then
+  echo "Сборка модуля не удалась, последние строки журнала DKMS:"
+  tail -40 /var/lib/dkms/"$NAME"/"$VER"/"$K"/*/make.log 2>/dev/null
+  exit 1
+fi
+depmod -a "$K" 2>/dev/null || true
+modprobe "$NAME" 2>/dev/null || modprobe amneziawg 2>/dev/null || true
+echo "Модуль в ядре:"
+modinfo amneziawg 2>/dev/null | head -3 || echo "modinfo: не найден"
+
+# 4. Утилиты awg / awg-quick.
+TOOLS_REPO=https://github.com/amnezia-vpn/amneziawg-tools.git
+TTAG=$(git ls-remote --tags --refs "$TOOLS_REPO" | awk -F/ '{print $NF}' | sort -V | tail -1)
+echo "Тег утилит: $TTAG"
+rm -rf /usr/local/src/amneziawg-tools
+git clone --depth 1 --branch "$TTAG" "$TOOLS_REPO" /usr/local/src/amneziawg-tools
+make -C /usr/local/src/amneziawg-tools/src -j"$(nproc)"
+make -C /usr/local/src/amneziawg-tools/src install
+hash -r
+echo "Утилиты:"
+command -v awg awg-quick
+awg --version 2>&1 | head -1 || true
+echo "AmneziaWG установлен: модуль $TAG, утилиты $TTAG"`
+
+const scriptSourceRemove = `set -x
+dkms remove amneziawg/1.0.0 --all >/dev/null 2>&1 || true
+for d in /usr/local/src/amneziawg-linux-kernel-module/src /usr/local/src/amneziawg-linux-kernel-module; do
+  if [ -f "$d/dkms.conf" ]; then
+    n=$(sed -n 's/^PACKAGE_NAME="\(.*\)"/\1/p' "$d/dkms.conf" | head -1)
+    v=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' "$d/dkms.conf" | head -1)
+    dkms remove -m "${n:-amneziawg}" -v "${v:-1.0.0}" --all >/dev/null 2>&1 || true
+  fi
+done
+rm -f /usr/local/bin/awg /usr/local/bin/awg-quick /usr/local/sbin/awg /usr/local/sbin/awg-quick 2>/dev/null
+echo "AmneziaWG удалён (исходники в /usr/local/src сохранены)"`
+
 // script формирует команду установки или удаления.
 func script(addon Addon, action string) string {
 	if addon.Method == MethodSource {
 		if action == "remove" {
-			return `set -x
-rm -f /usr/local/bin/awg /usr/local/bin/awg-quick /usr/local/sbin/awg /usr/local/sbin/awg-quick 2>/dev/null
-dkms remove amneziawg/1.0.0 --all 2>/dev/null || true
-echo "AmneziaWG удалён (исходники в /usr/local/src сохранены)"`
+			return scriptSourceRemove
 		}
-		return "set -x\nexport DEBIAN_FRONTEND=noninteractive\n" +
-			apt("update") + "\n" +
-			apt(`install -y --no-install-recommends git build-essential automake libtool pkg-config dkms "linux-headers-$(uname -r)"`) + `
-rm -rf /usr/local/src/amneziawg-tools
-git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-tools.git /usr/local/src/amneziawg-tools
-cd /usr/local/src/amneziawg-tools
-./autogen.sh
-./configure
-make -j"$(nproc)"
-make install
-rm -rf /usr/local/src/amneziawg-linux-kernel-module
-git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-linux-kernel-module.git /usr/local/src/amneziawg-linux-kernel-module
-cd /usr/local/src/amneziawg-linux-kernel-module
-make dkms-install || make -C src dkms-install
-echo "AmneziaWG установлен"`
+		return scriptSource
 	}
 
 	pkgs := strings.Join(addon.Packages, " ")

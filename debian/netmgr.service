@@ -22,10 +22,11 @@ SyslogIdentifier=netmgr
 
 # Мягкая изоляция: полная изоляция невозможна, так как служба
 # изменяет /etc/network/interfaces, sysctl и правила nftables.
+# ProtectKernelModules не используем: он скрывает /usr/lib/modules,
+# а DKMS-сборка модулей AmneziaWG/WireGuard требует заголовков ядра.
 NoNewPrivileges=true
 ProtectHome=true
 PrivateTmp=true
-ProtectKernelModules=true
 ProtectControlGroups=true
 
 [Install]
