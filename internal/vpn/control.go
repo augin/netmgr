@@ -104,32 +104,25 @@ func noneToEmpty(value string) string {
 }
 
 // Up поднимает туннель и включает его запуск при загрузке.
+// При отключённом IPv6 действия IPv6 в конфигурации пропускаются.
 func Up(kind, id string) (string, error) {
-	quick, _ := Binaries(kind)
-	if !ifaceRe.MatchString(id) {
-		return "", fmt.Errorf("недопустимое имя интерфейса %q", id)
-	}
-	out, err := exec.Command(quick, "up", id).CombinedOutput()
+	out, err := runQuick(kind, id, "up")
 	if err != nil {
-		return string(out), fmt.Errorf("%s up %s: %s", quick, id, strings.TrimSpace(string(out)))
+		return out, err
 	}
 	// Запуск при загрузке — best effort (юнит может отсутствовать).
 	_ = exec.Command("systemctl", "enable", unitName(kind, id)).Run()
-	return string(out), nil
+	return out, nil
 }
 
 // Down опускает туннель и отключает его запуск при загрузке.
 func Down(kind, id string) (string, error) {
-	quick, _ := Binaries(kind)
-	if !ifaceRe.MatchString(id) {
-		return "", fmt.Errorf("недопустимое имя интерфейса %q", id)
-	}
-	out, err := exec.Command(quick, "down", id).CombinedOutput()
+	out, err := runQuick(kind, id, "down")
 	if err != nil {
-		return string(out), fmt.Errorf("%s down %s: %s", quick, id, strings.TrimSpace(string(out)))
+		return out, err
 	}
 	_ = exec.Command("systemctl", "disable", unitName(kind, id)).Run()
-	return string(out), nil
+	return out, nil
 }
 
 // EnabledAtBoot сообщает, включён ли туннель при загрузке системы.

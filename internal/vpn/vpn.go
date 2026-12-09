@@ -67,6 +67,7 @@ type Tunnel struct {
 	ListenPort int            `json:"listen_port"`
 	DNS        string         `json:"dns"`
 	MTU        int            `json:"mtu"`
+	Table      string         `json:"table"` // маршрутизация: авто | off | main | номер
 	Amnezia    *AmneziaParams `json:"amnezia,omitempty"`
 	Peers      []Peer         `json:"peers"`
 	Extra      []KV           `json:"extra"`
@@ -217,6 +218,8 @@ func parseInterfaceField(t *Tunnel, key, value string) {
 		t.DNS = value
 	case "mtu":
 		t.MTU, _ = strconv.Atoi(value)
+	case "table":
+		t.Table = value
 	case "jc":
 		t.ensureAmnezia().Jc, _ = strconv.Atoi(value)
 	case "jmin":
@@ -285,6 +288,7 @@ func (t *Tunnel) Render() []byte {
 	if t.MTU > 0 {
 		writeKV(&b, "MTU", strconv.Itoa(t.MTU))
 	}
+	writeKV(&b, "Table", t.Table)
 	if a := t.Amnezia; a != nil {
 		writeKV(&b, "Jc", strconv.Itoa(a.Jc))
 		writeKV(&b, "Jmin", strconv.Itoa(a.Jmin))
@@ -383,6 +387,13 @@ func (t *Tunnel) Validate(kind string) error {
 	}
 	if t.MTU != 0 && (t.MTU < 1280 || t.MTU > 9000) {
 		return fmt.Errorf("MTU должен быть в диапазоне 1280–9000")
+	}
+	switch t.Table {
+	case "", "auto", "off", "main":
+	default:
+		if n, err := strconv.Atoi(t.Table); err != nil || n < 0 || n > 0xffffffff {
+			return fmt.Errorf("таблица маршрутов должна быть auto, off, main или номером")
+		}
 	}
 	for _, dns := range strings.Split(t.DNS, ",") {
 		dns = strings.TrimSpace(dns)

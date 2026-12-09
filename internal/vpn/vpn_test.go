@@ -144,6 +144,36 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestTableField(t *testing.T) {
+	conf := "[Interface]\nAddress = 172.16.6.3/32\nPrivateKey = 4G9g3yF1sB3pKqB0oQx3vJm1rT5uN8wZ0aB6cD2eF4g=\nTable = off\n"
+	tun, err := Parse(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tun.Table != "off" {
+		t.Errorf("Table = %q, ожидалось off", tun.Table)
+	}
+	if !strings.Contains(string(tun.Render()), "Table = off") {
+		t.Errorf("Table не записался в конфигурацию:\n%s", tun.Render())
+	}
+
+	// Валидация значений.
+	tun.Table = "авто"
+	if err := tun.Validate(KindWireGuard); err == nil {
+		t.Error("некорректная таблица маршрутов должна отклоняться")
+	}
+	tun.Table = "51820"
+	tun.ID = "wg0"
+	tun.Address = "172.16.6.3/32"
+	tun.Peers = []Peer{{
+		PublicKey:  "8K9g3yF1sB3pKqB0oQx3vJm1rT5uN8wZ0aB6cD2eF4g=",
+		AllowedIPs: "0.0.0.0/0",
+	}}
+	if err := tun.Validate(KindWireGuard); err != nil {
+		t.Errorf("номер таблицы должен приниматься: %v", err)
+	}
+}
+
 func TestKeys(t *testing.T) {
 	priv, pub, err := GenerateKeypair()
 	if err != nil {

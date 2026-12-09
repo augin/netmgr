@@ -2035,6 +2035,7 @@ async function renderVPN() {
                 <td>
                   <strong>${esc(t.name || t.id)}</strong>
                   ${isFullTunnel(t) ? ' <span class="badge badge-warn">полный туннель</span>' : ""}
+                  ${t.table === "off" ? ' <span class="badge badge-accent">Table=off</span>' : ""}
                   ${st.up ? ' <span class="badge badge-up"><span class="dot"></span>поднят</span>' : ""}
                 </td>
                 <td class="mono">${esc(t.id)}</td>
@@ -2163,9 +2164,18 @@ function openVpnImport(kind) {
         }
         const suggested = file.name.replace(/\.conf$/i, "").trim();
         if (suggested) tun.id = suggested;
+        // Импорт безопаснее с Table = off: туннель не меняет маршрутизацию
+        // и не уводит весь трафик (например, при AllowedIPs 0.0.0.0/0).
+        let tableAdded = false;
+        if (!tun.table) {
+          tun.table = "off";
+          tableAdded = true;
+        }
         closeModal();
         openVpnModal(tun, kind, true);
-        toast("Файл разобран — проверьте данные и сохраните");
+        toast(tableAdded
+          ? "Файл разобран, добавлен Table = off — проверьте данные и сохраните"
+          : "Файл разобран — проверьте данные и сохраните");
       },
     },
   ]);
@@ -2199,6 +2209,11 @@ function openVpnModal(tun, kind, forceNew) {
       ${fld("v-port", "Порт прослушивания", t.listen_port || "", { type: "number", help: "Для входящих соединений" })}
       ${fld("v-dns", "DNS-серверы", t.dns || "")}
       ${fld("v-mtu", "MTU", t.mtu || "", { type: "number" })}
+      ${sel("v-table", "Таблица маршрутов", t.table || "", [
+        ["", "Авто — маршрутами управляет wg-quick"],
+        ["off", "off — маршруты настраиваются вручную"],
+        ["main", "main — основная таблица"],
+      ], { help: "Table = off: туннель не меняет маршрутизацию (безопасно для AllowedIPs 0.0.0.0/0)" })}
     </div>
     <div class="form-grid mt-16">
       <div class="field wide">
@@ -2285,6 +2300,7 @@ function openVpnModal(tun, kind, forceNew) {
       listen_port: parseInt($("#v-port", body).value, 10) || 0,
       dns: $("#v-dns", body).value.trim(),
       mtu: parseInt($("#v-mtu", body).value, 10) || 0,
+      table: $("#v-table", body).value,
       amnezia,
       peers: $$(".vpn-peer-row", body).map((row) => ({
         public_key: $(".p-pub", row).value.trim(),

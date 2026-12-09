@@ -1,3 +1,15 @@
+netmgr (1.0.17-1) unstable; urgency=medium
+
+  * Туннели работают при отключенном IPv6: при поднятии/опускании из
+    конфигурации пропускаются действия IPv6 (адреса, AllowedIPs,
+    команды ip -6) — раньше wg-quick падал на `ip -6 address add`
+    с «IPv6 is disabled on this device» и удалял интерфейс.
+  * При импорте конфигурации туннеля из файла добавляется Table = off:
+    туннель не меняет маршрутизацию (важно для AllowedIPs 0.0.0.0/0).
+    Поле «Таблица маршрутов» добавлено в форму туннеля.
+
+ -- augin <augin@users.noreply.github.com>  Thu, 10 Dec 2026 03:30:00 +0300
+
 netmgr (1.0.16-1) unstable; urgency=medium
 
   * Установка AmneziaWG переписана по образцу pumbaX/awg-multi-script:
