@@ -90,6 +90,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withLabels(ifaces)
+	ifaces = hideLoopback(ifaces)
 	routes, err := s.live.Routes()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -158,6 +159,7 @@ func (s *Server) handleInterfaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withLabels(ifaces)
+	ifaces = hideLoopback(ifaces)
 
 	// Конфигурации, для которых нет живого интерфейса (удалённое оборудование).
 	liveNames := make(map[string]bool, len(ifaces))
@@ -166,7 +168,7 @@ func (s *Server) handleInterfaces(w http.ResponseWriter, r *http.Request) {
 	}
 	orphans := []netif.IfaceConfig{}
 	for _, stanza := range file.List() {
-		if !liveNames[stanza.Name] {
+		if !liveNames[stanza.Name] && stanza.Name != "lo" {
 			orphans = append(orphans, netif.ToConfig(stanza))
 		}
 	}
@@ -188,6 +190,19 @@ func (s *Server) withLabels(ifaces []netif.Interface) {
 			ifaces[i].Label = label
 		}
 	}
+}
+
+// hideLoopback убирает loopback из списков: интерфейс lo не настраивается
+// через панель и не интересен администратору.
+func hideLoopback(ifaces []netif.Interface) []netif.Interface {
+	out := make([]netif.Interface, 0, len(ifaces))
+	for _, iface := range ifaces {
+		if iface.Name == "lo" {
+			continue
+		}
+		out = append(out, iface)
+	}
+	return out
 }
 
 // handleLabelsGet возвращает названия интерфейсов.
