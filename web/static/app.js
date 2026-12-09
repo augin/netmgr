@@ -2266,12 +2266,12 @@ async function renderDNS() {
         ${sel("dns-mode", "Режим работы", st.mode || "system", DNS_MODES, { help: "«Как в системе» — панель не трогает DNS" })}
       </div>
 
-      <div class="dns-list ${st.mode === "managed" ? "" : "dns-list--disabled"}">
-        ${servers.length ? servers.map(dnsServerCard).join("") : '<div class="muted">Серверов нет</div>'}
+      <div class="dns-list">
+        ${servers.length ? servers.map(dnsServerCard).join("") : '<div class="muted">Серверов нет — добавьте первый</div>'}
       </div>
 
       <div class="dns-list-footer">
-        <button class="btn" id="dns-add" type="button" ${st.mode === "managed" ? "" : "disabled"}>${SVG_PLUS} Добавить сервер</button>
+        <button class="btn" id="dns-add" type="button">${SVG_PLUS} Добавить сервер</button>
         <div class="row">
           <input id="dns-test-name" class="dns-test-input" value="example.com" placeholder="example.com">
           <button class="btn" id="dns-test" type="button">Проверить разрешение</button>
@@ -2307,8 +2307,13 @@ async function renderDNS() {
   $("#dns-mode").addEventListener("change", (e) => {
     const mode = e.target.value;
     if (mode === "managed" && servers.length === 0) {
-      toast("Сначала добавьте DNS-сервер", "err");
+      // Список пуст: показываем форму добавления сервера, она же
+      // включит управление DNS после сохранения.
       render();
+      toast("Добавьте DNS-сервер — управление DNS включится автоматически");
+      openDnsServerModal(null, catalog, (sv) => {
+        apply("managed", [sv], "DNS-сервер добавлен, управление DNS включено");
+      });
       return;
     }
     apply(mode, servers, mode === "system" ? "DNS переведён в режим «Как в системе»" : "Управление DNS-серверами включено");
@@ -2339,7 +2344,15 @@ async function renderDNS() {
       const sv = servers.find((x) => x.id === id);
       confirmDialog("Удаление DNS-сервера",
         `Удалить сервер ${sv ? sv.address : id}?`,
-        () => apply("managed", servers.filter((x) => x.id !== id), "DNS-сервер удалён"));
+        () => {
+          const next = servers.filter((x) => x.id !== id);
+          if (next.length === 0) {
+            // Последний сервер: возвращаемся к системному DNS.
+            apply("system", [], "DNS-сервер удалён; DNS переведён в режим «Как в системе»");
+          } else {
+            apply("managed", next, "DNS-сервер удалён");
+          }
+        });
     });
   });
 
