@@ -50,6 +50,27 @@ func TestLoadGeneratesPassword(t *testing.T) {
 	}
 }
 
+func TestValidateInterfaceLabels(t *testing.T) {
+	if err := ValidateInterfaceLabels(map[string]string{"ens224": "WAN", "br0": "Локальная сеть"}); err != nil {
+		t.Errorf("корректные названия отклонены: %v", err)
+	}
+	if err := ValidateInterfaceLabels(nil); err != nil {
+		t.Errorf("пустой набор отклонён: %v", err)
+	}
+	bad := []struct{ name, label string }{
+		{"", "WAN"},
+		{"ens224", ""},
+		{"ens224", "очень-длинное-название-интерфейса-которое-превышает-лимит"},
+		{"ens224", `WAN "хак"`},
+		{"оченьдлинноеимяинтерфейса", "LAN"},
+	}
+	for _, tc := range bad {
+		if err := ValidateInterfaceLabels(map[string]string{tc.name: tc.label}); err == nil {
+			t.Errorf("название %q=%q должно быть отклонено", tc.name, tc.label)
+		}
+	}
+}
+
 func TestLoadWithoutHashGenerates(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")

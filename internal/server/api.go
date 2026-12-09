@@ -89,6 +89,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.withLabels(ifaces)
 	routes, err := s.live.Routes()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -156,6 +157,7 @@ func (s *Server) handleInterfaces(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.withLabels(ifaces)
 
 	// Конфигурации, для которых нет живого интерфейса (удалённое оборудование).
 	liveNames := make(map[string]bool, len(ifaces))
@@ -172,10 +174,50 @@ func (s *Server) handleInterfaces(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"interfaces":     ifaces,
 		"orphan_configs": orphans,
+		"labels":         s.cfg.InterfaceLabels,
 		"file":           string(file.Render()),
 		"file_path":      s.cfg.InterfacesFile,
 		"pending_jobs":   s.jobViews(),
 	})
+}
+
+// withLabels проставляет интерфейсам человекочитаемые названия из конфигурации.
+func (s *Server) withLabels(ifaces []netif.Interface) {
+	for i := range ifaces {
+		if label := s.cfg.InterfaceLabels[ifaces[i].Name]; label != "" {
+			ifaces[i].Label = label
+		}
+	}
+}
+
+// handleLabelsGet возвращает названия интерфейсов.
+func (s *Server) handleLabelsGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"labels": s.cfg.InterfaceLabels})
+}
+
+// handleLabelsPut сохраняет названия интерфейсов (полная замена набора).
+func (s *Server) handleLabelsPut(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Labels map[string]string `json:"labels"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := config.ValidateInterfaceLabels(req.Labels); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Labels == nil {
+		req.Labels = map[string]string{}
+	}
+	s.cfg.InterfaceLabels = req.Labels
+	if err := s.saveConfig(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "labels.set", fmt.Sprintf("%v", req.Labels))
+	writeJSON(w, http.StatusOK, map[string]any{"labels": s.cfg.InterfaceLabels})
 }
 
 func (s *Server) handleInterfaceGet(w http.ResponseWriter, r *http.Request) {

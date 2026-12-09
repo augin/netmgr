@@ -56,6 +56,7 @@ type Interface struct {
 	AltNames   []string     `json:"alt_names"`
 	Addresses  []string     `json:"addresses"`
 	Configured bool         `json:"configured"`
+	Label      string       `json:"label,omitempty"` // человекочитаемое название (WAN, LAN…)
 	Config     *IfaceConfig `json:"config,omitempty"`
 }
 

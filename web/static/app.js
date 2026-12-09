@@ -90,6 +90,67 @@ function fmtUptime(seconds) {
   return `${m} мин`;
 }
 
+/* ================= названия интерфейсов (WAN, LAN…) ================= */
+
+const LABEL_PRESETS = ["WAN", "LAN", "DMZ", "VPN", "Wi-Fi", "Магистраль"];
+
+// Отображение интерфейса: «WAN (ens224)», без названия — просто имя.
+function ifaceTitle(name, labels) {
+  if (!name) return "Любой";
+  const map = labels || state.labels || {};
+  const label = map[name];
+  return label ? `${label} (${name})` : name;
+}
+
+function collectLabels(interfaces, extra) {
+  const map = Object.assign({}, extra || {});
+  (interfaces || []).forEach((i) => {
+    if (i.label) map[i.name] = i.label;
+  });
+  return map;
+}
+
+function openLabelModal(name, labels, onSave) {
+  const current = (labels || {})[name] || "";
+  const body = el(`<div>
+    <div class="form-grid">
+      ${fld("lb-name", "Название интерфейса", current, { help: "Например: WAN, LAN, DMZ. Имя устройства: " + name })}
+    </div>
+    <div class="row" style="margin-top:10px">
+      ${LABEL_PRESETS.map((p) => `<button class="btn btn-sm" data-preset="${esc(p)}" type="button">${esc(p)}</button>`).join("")}
+    </div>
+  </div>`);
+
+  body.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-preset]");
+    if (btn) $("#lb-name", body).value = btn.getAttribute("data-preset");
+  });
+
+  openModal(`Название: ${name}`, body, [
+    { label: "Убрать название", danger: true, onClick: () => { closeModal(); onSave(""); } },
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Сохранить",
+      primary: true,
+      onClick: (root) => {
+        closeModal();
+        onSave($("#lb-name", root).value.trim());
+      },
+    },
+  ]);
+}
+
+async function saveLabels(labels) {
+  try {
+    const res = await api("/api/labels", { method: "PUT", body: { labels } });
+    state.labels = res.labels || {};
+    toast("Название сохранено");
+    render();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
 /* ================= компоненты форм (стиль Keenetic) ================= */
 
 function fld(id, label, value, opts = {}) {
@@ -268,7 +329,7 @@ function mountJobNotice(pendingJobs) {
   const isFirewall = state.activeJob.kind === "firewall";
   const title = isFirewall
     ? "Изменения применены"
-    : `Интерфейс ${esc(state.activeJob.target)} перезапущен`;
+    : `Интерфейс ${esc(ifaceTitle(state.activeJob.target))} перезапущен`;
   slot.innerHTML = `
     <div class="notice">
       <div class="grow">
@@ -317,6 +378,7 @@ async function renderDashboard() {
     api("/api/overview"),
     api("/api/firewall/filter"),
   ]);
+  state.labels = collectLabels(data.interfaces, state.labels);
   const rules = fw.filter.rules || [];
   const activeRules = rules.filter((r) => r.enabled).length;
 
@@ -341,7 +403,7 @@ async function renderDashboard() {
       <div class="card">
         <div class="label">NAT</div>
         <div class="value small">${data.nat_enabled ? '<span class="badge badge-up"><span class="dot"></span>включён</span>' : '<span class="badge badge-down">выключен</span>'}</div>
-        <div class="hint">${data.nat_interfaces && data.nat_interfaces.length ? esc(data.nat_interfaces.join(", ")) : "интерфейсы не выбраны"}</div>
+        <div class="hint">${data.nat_interfaces && data.nat_interfaces.length ? esc(data.nat_interfaces.map((n) => ifaceTitle(n)).join(", ")) : "интерфейсы не выбраны"}</div>
       </div>
       <div class="card">
         <div class="label">Межсетевой экран</div>
@@ -366,7 +428,7 @@ async function renderDashboard() {
           <tbody>
             ${data.interfaces.map((i) => `
               <tr>
-                <td class="mono">${esc(i.name)}</td>
+                <td>${i.label ? `<strong>${esc(i.label)}</strong> <span class="muted mono">(${esc(i.name)})</span>` : `<span class="mono">${esc(i.name)}</span>`}</td>
                 <td>${i.up ? '<span class="badge badge-up"><span class="dot"></span>UP</span>' : '<span class="badge badge-down">DOWN</span>'}</td>
                 <td class="mono">${esc(i.mac || "—")}</td>
                 <td>${esc(i.mtu)}</td>
@@ -405,6 +467,7 @@ async function renderDashboard() {
 
 async function renderInterfaces() {
   const data = await api("/api/interfaces");
+  state.labels = collectLabels(data.interfaces, data.labels);
   $("#view").innerHTML = `
     <p class="page-sub">${esc(data.file_path)} — изменения применяются с защитой от потери доступа</p>
     <div id="job-slot"></div>
@@ -425,7 +488,11 @@ async function renderInterfaces() {
               const cfg = i.config;
               return `
               <tr>
-                <td class="mono">${esc(i.name)}${i.alt_names && i.alt_names.length ? `<div class="muted small">${esc(i.alt_names.join(", "))}</div>` : ""}</td>
+                <td>
+                  <strong>${esc(i.label || i.name)}</strong>
+                  ${i.label ? `<span class="muted mono">(${esc(i.name)})</span>` : ""}
+                  ${i.alt_names && i.alt_names.length ? `<div class="muted small">${esc(i.alt_names.join(", "))}</div>` : ""}
+                </td>
                 <td>${i.up ? '<span class="badge badge-up"><span class="dot"></span>UP</span>' : '<span class="badge badge-down">DOWN</span>'}
                   <div class="muted small">${esc(i.state || "")}</div></td>
                 <td class="mono">${i.addresses && i.addresses.length ? esc(i.addresses.join(", ")) : "—"}</td>
@@ -435,6 +502,7 @@ async function renderInterfaces() {
                   <div class="row">
                     <button class="btn btn-sm" data-edit="${esc(i.name)}" type="button">Настроить</button>
                     ${cfg ? `<button class="btn btn-sm" data-apply="${esc(i.name)}" type="button">Применить</button>` : ""}
+                    <button class="btn btn-sm btn-ghost" data-label="${esc(i.name)}" type="button" title="Задать название (WAN, LAN…)">✎ Название</button>
                   </div>
                 </td>
               </tr>`;
@@ -472,6 +540,21 @@ async function renderInterfaces() {
 
   $("#iface-add").addEventListener("click", () => {
     openIfaceModal({ family: "inet", method: "static", auto: true, dns: [], extra: [] }, false);
+  });
+
+  $$("[data-label]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const name = btn.getAttribute("data-label");
+      openLabelModal(name, state.labels, (value) => {
+        const next = Object.assign({}, state.labels);
+        if (value) {
+          next[name] = value;
+        } else {
+          delete next[name];
+        }
+        saveLabels(next);
+      });
+    });
   });
 
   $$("[data-edit]").forEach((btn) => {
@@ -672,6 +755,7 @@ async function renderFilter() {
     api("/api/interfaces"),
   ]);
   const names = ifacesData.interfaces.map((i) => i.name);
+  state.labels = collectLabels(ifacesData.interfaces, ifacesData.labels);
   const rules = data.filter.rules || [];
 
   $("#view").innerHTML = `
@@ -848,7 +932,7 @@ function ruleRow(r, idx) {
       </td>
       <td class="muted">${idx + 1}</td>
       <td><strong>${esc(r.name)}</strong></td>
-      <td>${esc(r.interface || "Любой")}<div class="muted small">${esc(DIR_LABELS[r.direction] || r.direction)}</div></td>
+      <td>${esc(ifaceTitle(r.interface))}<div class="muted small">${esc(DIR_LABELS[r.direction] || r.direction)}</div></td>
       <td><span class="badge ${r.action === "accept" ? "badge-up" : r.action === "drop" ? "badge-err" : "badge-warn"}">${esc(ACTION_LABELS[r.action] || r.action)}</span></td>
       <td class="mono">${esc(addrText(r.src_type, r.src_ip, r.src_mask))}</td>
       <td class="mono">${esc(addrText(r.dst_type, r.dst_ip, r.dst_mask))}</td>
@@ -983,7 +1067,7 @@ function openRuleModal(rule, names, onSave) {
     </div>
     <div class="form-grid">
       ${fld("r-name", "Имя", r.name || "", { help: "Описание правила, например «SSH из офиса»" })}
-      ${sel("r-iface", "Интерфейс", r.interface || "", [["", "Любой"]].concat(names.map((n) => [n, n])))}
+      ${sel("r-iface", "Интерфейс", r.interface || "", [["", "Любой"]].concat(names.map((n) => [n, ifaceTitle(n)])))}
       ${sel("r-direction", "Направление трафика", r.direction || "input", [["input", "К серверу (input)"], ["forward", "Транзит (forward)"], ["output", "От сервера (output)"]])}
       ${sel("r-action", "Действие", r.action || "accept", [["accept", "Разрешить"], ["drop", "Запретить"], ["reject", "Отклонить (с уведомлением)"]])}
     </div>
@@ -1154,6 +1238,7 @@ async function renderPortForwards() {
     api("/api/interfaces"),
   ]);
   const names = ifacesData.interfaces.map((i) => i.name).filter((n) => n !== "lo");
+  state.labels = collectLabels(ifacesData.interfaces, ifacesData.labels);
 
   $("#view").innerHTML = `
     ${filterTabs()}
@@ -1182,7 +1267,7 @@ async function renderPortForwards() {
                   </label>
                 </td>
                 <td><strong>${esc(p.name)}</strong></td>
-                <td class="mono">${esc(p.interface || "Любой")}</td>
+                <td class="mono">${esc(ifaceTitle(p.interface))}</td>
                 <td class="mono">${esc(p.protocol)}</td>
                 <td class="mono">${esc(p.external_port)}</td>
                 <td class="mono">${esc(p.target_ip)}</td>
@@ -1268,7 +1353,7 @@ function openPfModal(pf, names) {
     </div>
     <div class="form-grid">
       ${fld("p-name", "Описание", p.name || "", { help: "Например: «Веб-сервер»" })}
-      ${sel("p-iface", "Интерфейс", p.interface || "", [["", "Любой"]].concat(names.map((n) => [n, n])), { help: "Обычно интерфейс с «белым» адресом (WAN)" })}
+      ${sel("p-iface", "Интерфейс", p.interface || "", [["", "Любой"]].concat(names.map((n) => [n, ifaceTitle(n)])), { help: "Обычно интерфейс с «белым» адресом (WAN)" })}
       ${sel("p-proto", "Протокол", p.protocol || "tcp", [["tcp", "TCP"], ["udp", "UDP"]])}
       ${fld("p-ext", "Внешний порт", p.external_port || "", { type: "number" })}
       ${fld("p-target-ip", "IP-адрес внутреннего хоста", p.target_ip || "", { help: "Например: 192.168.1.10" })}
@@ -1317,6 +1402,7 @@ async function renderRouting() {
     api("/api/interfaces"),
   ]);
   const names = ifacesData.interfaces.map((i) => i.name).filter((n) => n !== "lo");
+  state.labels = collectLabels(ifacesData.interfaces, ifacesData.labels);
 
   $("#view").innerHTML = `
     <div id="job-slot"></div>
@@ -1342,7 +1428,7 @@ async function renderRouting() {
         ${names.map((n) => `
           <label class="check">
             <input type="checkbox" class="nat-iface" value="${esc(n)}" ${(fw.nat_interfaces || []).includes(n) ? "checked" : ""}>
-            ${esc(n)}
+            ${esc(ifaceTitle(n))}
           </label>`).join("")}
       </div>
       <div class="row" style="margin-top:16px">

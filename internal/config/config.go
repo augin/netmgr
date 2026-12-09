@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"netmgr/internal/auth"
 )
@@ -50,6 +51,10 @@ type Config struct {
 	BackupDir string `json:"backup_dir"`
 	// SysctlFile — файл sysctl для включения IP-форвардинга.
 	SysctlFile string `json:"sysctl_file"`
+
+	// InterfaceLabels — человекочитаемые названия интерфейсов (WAN, LAN…).
+	// Ключ — имя интерфейса в системе, значение — название.
+	InterfaceLabels map[string]string `json:"interface_labels"`
 
 	// NFTBinary / IPBinary — пути к внешним утилитам (ищутся в PATH).
 	NFTBinary string `json:"nft_binary"`
@@ -176,6 +181,25 @@ func (c *Config) Validate() error {
 	}
 	if c.InterfacesFile == "" {
 		return fmt.Errorf("не задан путь к конфигурации интерфейсов")
+	}
+	return ValidateInterfaceLabels(c.InterfaceLabels)
+}
+
+// ValidateInterfaceLabels проверяет названия интерфейсов.
+func ValidateInterfaceLabels(labels map[string]string) error {
+	for name, label := range labels {
+		if name == "" || len(name) > 15 {
+			return fmt.Errorf("недопустимое имя интерфейса %q", name)
+		}
+		if label == "" {
+			return fmt.Errorf("пустое название интерфейса %q", name)
+		}
+		if len(label) > 48 {
+			return fmt.Errorf("слишком длинное название интерфейса %q (максимум 48 символов)", name)
+		}
+		if strings.ContainsAny(label, "\"\\\n\r\t") {
+			return fmt.Errorf("название интерфейса %q содержит недопустимые символы", name)
+		}
 	}
 	return nil
 }

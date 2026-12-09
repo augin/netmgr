@@ -223,6 +223,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/session", authed(s.handleSession))
 	mux.Handle("GET /api/overview", authed(s.handleOverview))
 	mux.Handle("GET /api/interfaces", authed(s.handleInterfaces))
+	mux.Handle("GET /api/labels", authed(s.handleLabelsGet))
+	mux.Handle("PUT /api/labels", authed(s.handleLabelsPut))
 	mux.Handle("GET /api/interfaces/{name}", authed(s.handleInterfaceGet))
 	mux.Handle("PUT /api/interfaces/{name}", authed(s.handleInterfaceSave))
 	mux.Handle("DELETE /api/interfaces/{name}/{family}", authed(s.handleInterfaceDelete))
