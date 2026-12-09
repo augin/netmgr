@@ -208,7 +208,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	// Статика и страница входа доступны без авторизации.
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(StaticFiles()))))
+	mux.Handle("GET /static/", http.StripPrefix("/static/", noCache(http.FileServer(http.FS(StaticFiles())))))
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -347,6 +347,15 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// noCache запрещает долгое кеширование статики: после обновления пакета
+// браузер должен сразу подхватывать новую версию интерфейса.
+func noCache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {

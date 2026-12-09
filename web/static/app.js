@@ -1010,8 +1010,7 @@ function filterTabs() {
 function bindTabs() {
   $$("[data-fwtab]").forEach((b) => {
     b.addEventListener("click", () => {
-      state.fwTab = b.getAttribute("data-fwtab");
-      render();
+      location.hash = b.getAttribute("data-fwtab") === "forward" ? "#/portforwards" : "#/filter";
     });
   });
 }
@@ -1386,7 +1385,6 @@ async function renderPortForwards() {
     </div>`;
 
   mountJobNotice();
-  bindTabs();
 
   $("#pf-add").addEventListener("click", () => openPfModal(null, names));
   $$("[data-pf-edit]").forEach((btn) => {
@@ -1663,7 +1661,8 @@ async function renderLog() {
 const routes = {
   "/dashboard": { title: "Мониторинг", render: renderDashboard },
   "/interfaces": { title: "Интерфейсы", render: renderInterfaces },
-  "/filter": { title: "Межсетевой экран", render: renderFilter },
+  "/filter": { title: "Межсетевой экран", render: () => { state.fwTab = "rules"; return renderFilter(); } },
+  "/portforwards": { title: "Проброс портов", render: () => { state.fwTab = "forward"; return renderPortForwards(); } },
   "/routing": { title: "Маршрутизация и NAT", render: renderRouting },
   "/admin": { title: "Управление", render: renderAdmin },
   "/log": { title: "Журнал", render: renderLog },
