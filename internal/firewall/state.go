@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -63,10 +65,13 @@ func LoadState(path string) (*State, error) {
 }
 
 // SaveState записывает состояние в файл с правами 0600.
+// Перед перезаписью создаётся резервная копия: состояние включает
+// правила файрвола, маршруты и DNS — их потеря недопустима.
 func SaveState(path string, st *State) error {
 	if err := os.MkdirAll(dirOf(path), 0755); err != nil {
 		return fmt.Errorf("создание каталога состояния: %w", err)
 	}
+	backupState(path)
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
@@ -77,6 +82,45 @@ func SaveState(path string, st *State) error {
 		return fmt.Errorf("запись состояния: %w", err)
 	}
 	return os.Rename(tmp, path)
+}
+
+// backupState сохраняет копию текущего состояния в каталог backups
+// рядом с файлом состояния (последние 20 копий).
+func backupState(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return
+	}
+	name := filepath.Join(dir, "state-"+time.Now().Format("20060102-150405")+".json")
+	_ = os.WriteFile(name, data, 0600)
+
+	// Ротация: оставляем 20 последних копий.
+	matches, err := filepath.Glob(filepath.Join(dir, "state-*.json"))
+	if err != nil || len(matches) <= 20 {
+		return
+	}
+	sort.Strings(matches)
+	for _, old := range matches[:len(matches)-20] {
+		_ = os.Remove(old)
+	}
+}
+
+// RestoreState возвращает состояние из резервной копии и записывает
+// его в файл состояния (без применения к системе).
+func RestoreState(statePath, backupPath string) error {
+	data, err := os.ReadFile(backupPath)
+	if err != nil {
+		return fmt.Errorf("чтение резервной копии: %w", err)
+	}
+	var st State
+	if err := json.Unmarshal(data, &st); err != nil {
+		return fmt.Errorf("разбор резервной копии: %w", err)
+	}
+	return SaveState(statePath, &st)
 }
 
 func dirOf(path string) string {
