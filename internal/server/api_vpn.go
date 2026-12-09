@@ -1,0 +1,192 @@
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+
+	"netmgr/internal/auth"
+	"netmgr/internal/vpn"
+)
+
+// vpnKind проверяет тип туннеля из пути запроса.
+func vpnKind(r *http.Request) (string, bool) {
+	kind := r.PathValue("kind")
+	if kind != vpn.KindWireGuard && kind != vpn.KindAWG {
+		return "", false
+	}
+	return kind, true
+}
+
+func vpnKindName(kind string) string {
+	if kind == vpn.KindAWG {
+		return "AWG"
+	}
+	return "WireGuard"
+}
+
+// handleVPNList возвращает туннели с их состоянием.
+func (s *Server) handleVPNList(w http.ResponseWriter, r *http.Request) {
+	kind, ok := vpnKind(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "неизвестный тип туннеля")
+		return
+	}
+	available, message := vpn.Available(kind)
+	tunnels, err := vpn.List(kind)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	items := make([]map[string]any, 0, len(tunnels))
+	for i := range tunnels {
+		items = append(items, map[string]any{
+			"tunnel": tunnels[i],
+			"status": vpn.Status(kind, tunnels[i].ID),
+			"boot":   vpn.EnabledAtBoot(kind, tunnels[i].ID),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"kind":      kind,
+		"available": available,
+		"message":   message,
+		"tunnels":   items,
+	})
+}
+
+// handleVPNCreate создаёт туннель.
+func (s *Server) handleVPNCreate(w http.ResponseWriter, r *http.Request) {
+	kind, ok := vpnKind(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "неизвестный тип туннеля")
+		return
+	}
+	var tun vpn.Tunnel
+	if err := decodeJSON(r, &tun); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := tun.Save(kind); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.create",
+		fmt.Sprintf("%s: %s (%s)", vpnKindName(kind), tun.ID, tun.Name))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tunnel": tun,
+		"status": vpn.Status(kind, tun.ID),
+	})
+}
+
+// handleVPNUpdate изменяет туннель.
+func (s *Server) handleVPNUpdate(w http.ResponseWriter, r *http.Request) {
+	kind, ok := vpnKind(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "неизвестный тип туннеля")
+		return
+	}
+	id := r.PathValue("id")
+	var tun vpn.Tunnel
+	if err := decodeJSON(r, &tun); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tun.ID = id
+	if err := tun.Save(kind); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.update",
+		fmt.Sprintf("%s: %s (%s)", vpnKindName(kind), tun.ID, tun.Name))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tunnel": tun,
+		"status": vpn.Status(kind, tun.ID),
+	})
+}
+
+// handleVPNDelete удаляет туннель.
+func (s *Server) handleVPNDelete(w http.ResponseWriter, r *http.Request) {
+	kind, ok := vpnKind(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "неизвестный тип туннеля")
+		return
+	}
+	id := r.PathValue("id")
+	// Сначала опускаем туннель, если он поднят.
+	_, _ = vpn.Down(kind, id)
+	if err := vpn.Delete(kind, id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.delete",
+		fmt.Sprintf("%s: %s", vpnKindName(kind), id))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleVPNUp поднимает туннель.
+func (s *Server) handleVPNUp(w http.ResponseWriter, r *http.Request) {
+	s.vpnSetState(w, r, true)
+}
+
+// handleVPNDown опускает туннель.
+func (s *Server) handleVPNDown(w http.ResponseWriter, r *http.Request) {
+	s.vpnSetState(w, r, false)
+}
+
+func (s *Server) vpnSetState(w http.ResponseWriter, r *http.Request, up bool) {
+	kind, ok := vpnKind(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "неизвестный тип туннеля")
+		return
+	}
+	id := r.PathValue("id")
+	var (
+		out string
+		err error
+	)
+	action := "vpn.down"
+	if up {
+		out, err = vpn.Up(kind, id)
+		action = "vpn.up"
+	} else {
+		out, err = vpn.Down(kind, id)
+	}
+	if err != nil {
+		s.audit.Log(s.currentUser(r), auth.ClientIP(r), action+".failed",
+			fmt.Sprintf("%s: %s: %v", vpnKindName(kind), id, err))
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), action,
+		fmt.Sprintf("%s: %s", vpnKindName(kind), id))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"output": strings.TrimSpace(out),
+		"status": vpn.Status(kind, id),
+		"boot":   vpn.EnabledAtBoot(kind, id),
+	})
+}
+
+// handleVPNKeygen генерирует ключи WireGuard/AWG.
+func (s *Server) handleVPNKeygen(w http.ResponseWriter, r *http.Request) {
+	if _, ok := vpnKind(r); !ok {
+		writeError(w, http.StatusNotFound, "неизвестный тип туннеля")
+		return
+	}
+	private, public, err := vpn.GenerateKeypair()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	psk, err := vpn.GeneratePresharedKey()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"private_key":   private,
+		"public_key":    public,
+		"preshared_key": psk,
+	})
+}

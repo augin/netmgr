@@ -271,6 +271,33 @@ html, body {
 .spark { vertical-align: middle; }
 .sys-chart { display: inline-flex; align-items: center; gap: 10px; }
 
+/* строки пиров VPN */
+.vpn-peer-row {
+  display: grid;
+  grid-template-columns: 2fr 2fr 1.6fr 1.2fr 0.8fr auto auto;
+  gap: 10px;
+  margin-bottom: 10px;
+  align-items: center;
+}
+.vpn-peer-row input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 13px;
+  font-family: var(--mono);
+  width: 100%;
+}
+.vpn-peer-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+@media (max-width: 900px) {
+  .vpn-peer-row { grid-template-columns: 1fr 1fr; }
+}
+
 .panel {
   background: var(--card);
   border: 1px solid var(--border);

@@ -1385,6 +1385,20 @@ function bindTabs() {
       render();
     });
   });
+  $$("[data-vpntab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.vpnTab = b.getAttribute("data-vpntab") === "awg" ? "awg" : "wireguard";
+      render();
+    });
+  });
+}
+
+// Вкладки страницы «VPN».
+function vpnTabs() {
+  return `<div class="tabs">
+    <button class="${state.vpnTab === "awg" ? "" : "active"}" data-vpntab="wireguard" type="button">WireGuard</button>
+    <button class="${state.vpnTab === "awg" ? "active" : ""}" data-vpntab="awg" type="button">AWG (AmneziaWG)</button>
+  </div>`;
 }
 
 // Вкладки страницы «Управление».
@@ -1946,6 +1960,317 @@ async function renderRouting() {
 
 /* ================= Управление ================= */
 
+/* ================= VPN (WireGuard / AWG) ================= */
+
+function isFullTunnel(tun) {
+  return (tun.peers || []).some((p) => /(^|,\s*)(0\.0\.0\.0\/0|::\/0)(\s*,|$)/.test(p.allowed_ips || ""));
+}
+
+function handshakeText(status) {
+  const hs = (status.peers || []).map((p) => p.last_handshake).filter((v) => v > 0);
+  if (!hs.length) return "—";
+  const sec = Math.floor(Date.now() / 1000 - Math.max(...hs));
+  if (sec < 90) return `${sec} с назад`;
+  if (sec < 5400) return `${Math.floor(sec / 60)} мин назад`;
+  return new Date(Math.max(...hs) * 1000).toLocaleString("ru-RU");
+}
+
+function trafficText(status) {
+  let rx = 0;
+  let tx = 0;
+  (status.peers || []).forEach((p) => {
+    rx += p.rx || 0;
+    tx += p.tx || 0;
+  });
+  return `${fmtBytes(rx)} / ${fmtBytes(tx)}`;
+}
+
+async function renderVPN() {
+  const kind = state.vpnTab === "awg" ? "awg" : "wireguard";
+  let data;
+  try {
+    data = await api("/api/vpn/" + kind);
+  } catch (err) {
+    $("#view").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+    return;
+  }
+  const items = data.tunnels || [];
+
+  $("#view").innerHTML = `
+    ${vpnTabs()}
+    <div id="job-slot"></div>
+    ${data.available ? "" : `<div class="alert alert-warn">${esc(data.message || "Утилиты не найдены")}</div>`}
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Туннели ${kind === "awg" ? "AmneziaWG" : "WireGuard"}</h2>
+          <p>Конфигурации ${kind === "awg" ? "/etc/amnezia/amneziawg" : "/etc/wireguard"} — совместимы с ${kind === "awg" ? "awg-quick" : "wg-quick"}</p>
+        </div>
+        <button class="btn btn-primary" id="vpn-add" type="button">Добавить туннель</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="col-switch"></th><th>Имя</th><th>Интерфейс</th><th>Адрес</th><th>Пиры</th><th>Рукопожатие</th><th>Трафик RX / TX</th><th>Загрузка</th><th></th></tr>
+          </thead>
+          <tbody>
+            ${items.length ? items.map((it) => {
+              const t = it.tunnel;
+              const st = it.status || {};
+              const peers = t.peers || [];
+              return `
+              <tr>
+                <td>
+                  <label class="switch">
+                    <input type="checkbox" data-vpn-toggle="${esc(t.id)}" ${st.up ? "checked" : ""} ${data.available ? "" : "disabled"}>
+                    <span class="slider"></span>
+                  </label>
+                </td>
+                <td>
+                  <strong>${esc(t.name || t.id)}</strong>
+                  ${isFullTunnel(t) ? ' <span class="badge badge-warn">полный туннель</span>' : ""}
+                  ${st.up ? ' <span class="badge badge-up"><span class="dot"></span>поднят</span>' : ""}
+                </td>
+                <td class="mono">${esc(t.id)}</td>
+                <td class="mono">${esc(t.address || "—")}</td>
+                <td>${peers.length}${peers.length ? `<div class="muted small">${esc((peers[0].endpoint || peers[0].allowed_ips || "").split(",")[0])}</div>` : ""}</td>
+                <td>${esc(handshakeText(st))}</td>
+                <td class="mono">${esc(trafficText(st))}</td>
+                <td>${it.boot ? '<span class="badge badge-up">при загрузке</span>' : '<span class="badge badge-down">вручную</span>'}</td>
+                <td>
+                  <div class="row">
+                    <button class="btn btn-sm" data-vpn-edit="${esc(t.id)}" type="button" ${data.available ? "" : "disabled"}>Изменить</button>
+                    <button class="btn btn-sm btn-danger" data-vpn-del="${esc(t.id)}" type="button">Удалить</button>
+                  </div>
+                </td>
+              </tr>`;
+            }).join("") : '<tr><td colspan="9" class="muted">Туннелей нет</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2>Как это работает</h2></div></div>
+      <div class="muted">
+        ${kind === "awg"
+          ? "AmneziaWG (AWG) — WireGuard с обфускацией: параметры Jc/Jmin/Jmax/S1/S2 и хеши H1–H4 должны совпадать с настройками пира. Конфигурации управляются через awg-quick."
+          : "Конфигурации в формате wg-quick: приватный ключ хранится в файле (права 0600), при включении туннель также запускается при загрузке системы."}
+        Туннель с AllowedIPs 0.0.0.0/0 перенаправляет через себя весь трафик — следите за маршрутом до этой панели.
+      </div>
+    </div>`;
+
+  const findTunnel = (id) => {
+    const item = items.find((it) => it.tunnel.id === id);
+    return item ? item.tunnel : null;
+  };
+
+  $("#vpn-add").addEventListener("click", () => openVpnModal(null, kind));
+
+  $$("[data-vpn-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = findTunnel(btn.getAttribute("data-vpn-edit"));
+      if (t) openVpnModal(t, kind);
+    });
+  });
+
+  $$("[data-vpn-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-vpn-del");
+      confirmDialog("Удаление туннеля", `Удалить конфигурацию туннеля ${id}?`, async () => {
+        try {
+          await api(`/api/vpn/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" });
+          toast("Туннель удалён");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+  });
+
+  $$("[data-vpn-toggle]").forEach((btn) => {
+    btn.addEventListener("change", () => {
+      const id = btn.getAttribute("data-vpn-toggle");
+      const up = btn.checked;
+      const tun = findTunnel(id);
+      const doIt = async () => {
+        try {
+          await api(`/api/vpn/${kind}/${encodeURIComponent(id)}/${up ? "up" : "down"}`, { method: "POST", body: {} });
+          toast(up ? "Туннель поднят" : "Туннель опущен");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+          render();
+        }
+      };
+      if (up && tun && isFullTunnel(tun)) {
+        btn.checked = false;
+        confirmDialog("Полный туннель",
+          "Туннель перенаправляет через себя весь трафик (AllowedIPs 0.0.0.0/0). Убедитесь, что доступ к панели не пропадёт. Продолжить?",
+          doIt);
+      } else {
+        doIt();
+      }
+    });
+  });
+}
+
+// Редактор туннеля WireGuard/AWG.
+function openVpnModal(tun, kind) {
+  const isNew = !tun;
+  const t = tun || {
+    id: "", name: "", address: "", private_key: "", listen_port: "", dns: "", mtu: "",
+    peers: [],
+  };
+  const a = t.amnezia || { jc: 4, jmin: 40, jmax: 70, s1: 0, s2: 0, h1: 1, h2: 2, h3: 3, h4: 4 };
+
+  const peerRow = (p) => `
+    <div class="vpn-peer-row">
+      <input class="p-pub" placeholder="Публичный ключ пира" value="${esc(p.public_key || "")}">
+      <input class="p-psk" placeholder="Preshared key" value="${esc(p.preshared_key || "")}">
+      <input class="p-allowed" placeholder="AllowedIPs: 0.0.0.0/0, ::/0" value="${esc(p.allowed_ips || "")}">
+      <input class="p-endpoint" placeholder="Endpoint: host:port" value="${esc(p.endpoint || "")}">
+      <input class="p-keep" placeholder="Keepalive" value="${esc(p.keepalive || "")}">
+      <button class="btn btn-sm p-psk-gen" type="button" title="Сгенерировать preshared key">Ключ</button>
+      <button class="btn btn-sm btn-danger p-del" type="button" title="Удалить пира">✕</button>
+    </div>`;
+
+  const body = el(`<div>
+    <div class="form-grid">
+      ${fld("v-name", "Описание", t.name || "")}
+      ${fld("v-id", "Имя интерфейса", t.id || "", { disabled: !isNew, help: "Например: wg0" })}
+      ${fld("v-address", "Адрес интерфейса", t.address || "", { help: "IP/префикс, можно несколько через запятую" })}
+      ${fld("v-port", "Порт прослушивания", t.listen_port || "", { type: "number", help: "Для входящих соединений" })}
+      ${fld("v-dns", "DNS-серверы", t.dns || "")}
+      ${fld("v-mtu", "MTU", t.mtu || "", { type: "number" })}
+    </div>
+    <div class="form-grid mt-16">
+      <div class="field wide">
+        <input id="v-privkey" placeholder=" " value="${esc(t.private_key || "")}">
+        <label for="v-privkey">Приватный ключ</label>
+        <div class="help" id="v-pubkey">Публичный ключ: ${esc(t.public_key || "вычисляется при сохранении")}</div>
+      </div>
+    </div>
+    <div class="row mt-10">
+      <button class="btn btn-sm" id="v-genkeys" type="button">Сгенерировать ключи</button>
+    </div>
+
+    ${kind === "awg" ? `
+    <div class="addr-group mt-16">
+      <div class="group-label">Обфускация (AmneziaWG)</div>
+      <div class="form-grid">
+        ${fld("v-jc", "Jc", a.jc, { type: "number" })}
+        ${fld("v-jmin", "Jmin", a.jmin, { type: "number" })}
+        ${fld("v-jmax", "Jmax", a.jmax, { type: "number" })}
+        ${fld("v-s1", "S1", a.s1, { type: "number" })}
+        ${fld("v-s2", "S2", a.s2, { type: "number" })}
+        ${fld("v-h1", "H1", a.h1, { type: "number" })}
+        ${fld("v-h2", "H2", a.h2, { type: "number" })}
+        ${fld("v-h3", "H3", a.h3, { type: "number" })}
+        ${fld("v-h4", "H4", a.h4, { type: "number" })}
+      </div>
+    </div>` : ""}
+
+    <div class="mt-16">
+      <div class="panel-head">
+        <div><h2>Пиры</h2><p>Кому разрешено подключаться и куда идёт трафик</p></div>
+        <button class="btn btn-sm" id="v-peer-add" type="button">Добавить пира</button>
+      </div>
+      <div id="v-peers">${(t.peers || []).map(peerRow).join("")}</div>
+    </div>
+  </div>`);
+
+  body.addEventListener("click", async (e) => {
+    if (e.target.closest("#v-peer-add")) {
+      $("#v-peers", body).insertAdjacentHTML("beforeend", peerRow({}));
+    }
+    const del = e.target.closest(".p-del");
+    if (del) del.closest(".vpn-peer-row").remove();
+    const gen = e.target.closest(".p-psk-gen");
+    if (gen) {
+      try {
+        const keys = await api(`/api/vpn/${kind}/keygen`, { method: "POST", body: {} });
+        gen.closest(".vpn-peer-row").querySelector(".p-psk").value = keys.preshared_key;
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+  });
+
+  $("#v-genkeys", body).addEventListener("click", async () => {
+    try {
+      const keys = await api(`/api/vpn/${kind}/keygen`, { method: "POST", body: {} });
+      $("#v-privkey", body).value = keys.private_key;
+      $("#v-pubkey", body).textContent = `Публичный ключ: ${keys.public_key}`;
+      toast("Ключи сгенерированы");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  const collect = () => {
+    const amnezia = kind === "awg" ? {
+      jc: parseInt($("#v-jc", body).value, 10) || 0,
+      jmin: parseInt($("#v-jmin", body).value, 10) || 0,
+      jmax: parseInt($("#v-jmax", body).value, 10) || 0,
+      s1: parseInt($("#v-s1", body).value, 10) || 0,
+      s2: parseInt($("#v-s2", body).value, 10) || 0,
+      h1: parseInt($("#v-h1", body).value, 10) || 0,
+      h2: parseInt($("#v-h2", body).value, 10) || 0,
+      h3: parseInt($("#v-h3", body).value, 10) || 0,
+      h4: parseInt($("#v-h4", body).value, 10) || 0,
+    } : null;
+
+    return {
+      id: $("#v-id", body).value.trim(),
+      name: $("#v-name", body).value.trim(),
+      address: $("#v-address", body).value.trim(),
+      private_key: $("#v-privkey", body).value.trim(),
+      listen_port: parseInt($("#v-port", body).value, 10) || 0,
+      dns: $("#v-dns", body).value.trim(),
+      mtu: parseInt($("#v-mtu", body).value, 10) || 0,
+      amnezia,
+      peers: $$(".vpn-peer-row", body).map((row) => ({
+        public_key: $(".p-pub", row).value.trim(),
+        preshared_key: $(".p-psk", row).value.trim(),
+        allowed_ips: $(".p-allowed", row).value.trim(),
+        endpoint: $(".p-endpoint", row).value.trim(),
+        keepalive: parseInt($(".p-keep", row).value, 10) || 0,
+        extra: [],
+      })),
+    };
+  };
+
+  openModal(isNew ? `Новый туннель ${kind === "awg" ? "AmneziaWG" : "WireGuard"}` : `Туннель ${t.id}`, body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: isNew ? "Создать" : "Сохранить",
+      primary: true,
+      onClick: async () => {
+        const payload = collect();
+        if (!payload.id) {
+          toast("Укажите имя интерфейса", "err");
+          return;
+        }
+        try {
+          if (isNew) {
+            await api(`/api/vpn/${kind}`, { method: "POST", body: payload });
+          } else {
+            await api(`/api/vpn/${kind}/${encodeURIComponent(t.id)}`, { method: "PUT", body: payload });
+          }
+          closeModal();
+          toast("Конфигурация туннеля сохранена");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+}
+
 // «Управление» → вкладка «TLS и ACME».
 async function renderAdminTLS() {
   let data;
@@ -2215,6 +2540,7 @@ const routes = {
   "/filter": { title: "Межсетевой экран", render: () => { state.fwTab = "rules"; return renderFilter(); } },
   "/portforwards": { title: "Проброс портов", render: () => { state.fwTab = "forward"; return renderPortForwards(); } },
   "/routing": { title: "Маршрутизация и NAT", render: renderRouting },
+  "/vpn": { title: "VPN", render: renderVPN },
   "/admin": { title: "Управление", render: renderAdmin },
   "/log": { title: "Журнал", render: renderLog },
 };
