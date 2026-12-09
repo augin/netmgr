@@ -90,6 +90,32 @@ function fmtUptime(seconds) {
   return `${m} мин`;
 }
 
+// Форматирование размера в байтах: 1.2 ГБ.
+function fmtBytes(value) {
+  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+  let v = Number(value);
+  if (!isFinite(v) || v < 0) return "—";
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+// Загрузка CPU: 1 / 5 / 15 минут.
+function fmtLoad(sys) {
+  const f = (v) => (Number(v) || 0).toFixed(2);
+  return `${f(sys.load1)} / ${f(sys.load5)} / ${f(sys.load15)}`;
+}
+
+// Память: занято из общего объёма.
+function fmtMem(sys) {
+  const total = Number(sys.mem_total) || 0;
+  const available = Number(sys.mem_available) || 0;
+  return `${fmtBytes(total - available)} из ${fmtBytes(total)}`;
+}
+
 /* ================= названия интерфейсов (WAN, LAN…) ================= */
 
 const LABEL_PRESETS = ["WAN", "LAN", "DMZ", "VPN", "Wi-Fi", "Магистраль"];
@@ -383,15 +409,53 @@ async function renderDashboard() {
   state.labels = collectLabels(data.interfaces, state.labels);
   const rules = fw.filter.rules || [];
   const activeRules = rules.filter((r) => r.enabled).length;
+  const sys = data.system || {};
+  const internet = data.internet || null;
 
   $("#view").innerHTML = `
     <div id="job-slot"></div>
-    <div class="cards">
-      <div class="card">
-        <div class="label">Хост</div>
-        <div class="value small">${esc(data.hostname)}</div>
-        <div class="hint">служба работает ${esc(fmtUptime(data.uptime_seconds))}</div>
+
+    <div class="cards cards-wide">
+      <div class="card card-lg">
+        <div class="card-head">
+          <div class="card-icon">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.5 2 2.5 13 0 15M10 2.5c-2.5 2-2.5 13 0 15"/></svg>
+          </div>
+          <h3>Интернет</h3>
+          <span class="grow"></span>
+          ${internet && internet.up ? '<span class="badge badge-up"><span class="dot"></span>Подключено</span>' : '<span class="badge badge-down">Отключено</span>'}
+        </div>
+        ${internet ? `
+        <div class="kv">
+          <div class="kv-row"><span class="k">Интерфейс</span><span class="v">${esc(ifaceTitle(internet.interface))}</span></div>
+          <div class="kv-row"><span class="k">IP-адрес</span><span class="v mono">${esc((internet.addresses || []).join(", ") || "—")}</span></div>
+          <div class="kv-row"><span class="k">Шлюз</span><span class="v mono">${esc(internet.gateway || "—")}</span></div>
+          <div class="kv-row"><span class="k">DNS-серверы</span><span class="v mono">${esc((internet.dns || []).join(", ") || "—")}</span></div>
+          <div class="kv-row"><span class="k">Принято</span><span class="v">${esc(fmtBytes(internet.rx_bytes))}</span></div>
+          <div class="kv-row"><span class="k">Отправлено</span><span class="v">${esc(fmtBytes(internet.tx_bytes))}</span></div>
+        </div>` : '<div class="muted">Интерфейс с маршрутом по умолчанию не найден</div>'}
       </div>
+
+      <div class="card card-lg">
+        <div class="card-head">
+          <div class="card-icon">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="5" width="10" height="10" rx="2"/><path d="M8 2.5v2M12 2.5v2M8 15.5v2M12 15.5v2M2.5 8h2M2.5 12h2M15.5 8h2M15.5 12h2"/></svg>
+          </div>
+          <h3>О системе</h3>
+        </div>
+        <div class="kv">
+          <div class="kv-row"><span class="k">Устройство</span><span class="v">${esc(sys.hostname || "—")}</span></div>
+          <div class="kv-row"><span class="k">Система</span><span class="v">${esc(sys.os || "—")}</span></div>
+          <div class="kv-row"><span class="k">Ядро</span><span class="v mono">${esc(sys.kernel || "—")}</span></div>
+          <div class="kv-row"><span class="k">Версия ПО</span><span class="v mono">netmgr ${esc(sys.version || "")}</span></div>
+          <div class="kv-row"><span class="k">Работает</span><span class="v">${esc(fmtUptime(sys.uptime_seconds || 0))}</span></div>
+          <div class="kv-row"><span class="k">Загрузка CPU</span><span class="v mono">${esc(fmtLoad(sys))}</span></div>
+          <div class="kv-row"><span class="k">Память</span><span class="v">${esc(fmtMem(sys))}</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cards">
       <div class="card">
         <div class="label">Интерфейсы</div>
         <div class="value">${data.interfaces_up} / ${data.interfaces_all}</div>

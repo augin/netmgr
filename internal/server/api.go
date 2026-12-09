@@ -12,6 +12,7 @@ import (
 	"netmgr/internal/firewall"
 	"netmgr/internal/netif"
 	"netmgr/internal/sysctlx"
+	"netmgr/internal/sysinfo"
 )
 
 // --- аутентификация ---
@@ -110,9 +111,16 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hostname, _ := os.Hostname()
+
+	// Сведения о системе (карточка «О системе»).
+	uptime, _ := sysinfo.Uptime()
+	load1, load5, load15, _ := sysinfo.Load()
+	memTotal, memAvailable, _ := sysinfo.Memory()
+	prettyOS, kernel := sysinfo.OS()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hostname":        hostname,
-		"uptime_seconds":  int(time.Since(s.started).Seconds()),
+		"uptime_seconds":  int(uptime),
 		"interfaces":      ifaces,
 		"interfaces_up":   up,
 		"interfaces_all":  len(ifaces),
@@ -124,7 +132,66 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"forwards_active": countActive(state.PortForwards),
 		"pending_jobs":    s.jobViews(),
 		"version":         Version,
+		"system": map[string]any{
+			"hostname":       hostname,
+			"os":             prettyOS,
+			"kernel":         kernel,
+			"version":        Version,
+			"uptime_seconds": int(uptime),
+			"load1":          load1,
+			"load5":          load5,
+			"load15":         load15,
+			"mem_total":      memTotal,
+			"mem_available":  memAvailable,
+		},
+		"internet": s.internetInfo(routes, ifaces),
 	})
+}
+
+// internetInfo собирает сведения для карточки «Интернет»: интерфейс
+// с маршрутом по умолчанию (или помеченный названием WAN), адреса,
+// шлюз, DNS и счётчики трафика.
+func (s *Server) internetInfo(routes []netif.Route, ifaces []netif.Interface) map[string]any {
+	dev := ""
+	gateway := ""
+	for _, r := range routes {
+		if r.Dst == "default" || r.Dst == "" {
+			dev = r.Dev
+			gateway = r.Gateway
+			break
+		}
+	}
+	if dev == "" {
+		for _, iface := range ifaces {
+			if strings.EqualFold(iface.Label, "WAN") {
+				dev = iface.Name
+				break
+			}
+		}
+	}
+	if dev == "" {
+		return nil
+	}
+
+	info := map[string]any{
+		"interface": dev,
+		"label":     s.cfg.InterfaceLabels[dev],
+		"gateway":   gateway,
+		"dns":       sysinfo.DNSServers(),
+	}
+	for _, iface := range ifaces {
+		if iface.Name != dev {
+			continue
+		}
+		info["up"] = iface.Up
+		info["state"] = iface.State
+		info["addresses"] = iface.Addresses
+	}
+	if rx, tx, err := sysinfo.NetCounters(dev); err == nil {
+		info["rx_bytes"] = rx
+		info["tx_bytes"] = tx
+	}
+	return info
 }
 
 func countActive(forwards []firewall.PortForward) int {
