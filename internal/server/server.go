@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"netmgr/internal/addons"
 	"netmgr/internal/audit"
 	"netmgr/internal/auth"
 	"netmgr/internal/config"
@@ -35,6 +36,7 @@ type Server struct {
 	applier  *netif.Applier
 	fw       *firewall.Engine
 	guard    *firewall.Guard
+	addons   *addons.Manager
 	audit    *audit.Logger
 	started  time.Time
 
@@ -76,6 +78,7 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 			NFTBinary: cfg.NFTBinary,
 			RulesFile: cfg.RulesFile,
 		},
+		addons:     &addons.Manager{},
 		audit:      logger,
 		state:      state,
 		started:    time.Now(),
@@ -253,6 +256,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/vpn/{kind}/{id}", authed(s.handleVPNDelete))
 	mux.Handle("POST /api/vpn/{kind}/{id}/up", authed(s.handleVPNUp))
 	mux.Handle("POST /api/vpn/{kind}/{id}/down", authed(s.handleVPNDown))
+	mux.Handle("GET /api/addons", authed(s.handleAddonsList))
+	mux.Handle("POST /api/addons/{id}/install", authed(s.handleAddonInstall))
+	mux.Handle("POST /api/addons/{id}/remove", authed(s.handleAddonRemove))
 	mux.Handle("GET /api/interfaces/{name}", authed(s.handleInterfaceGet))
 	mux.Handle("PUT /api/interfaces/{name}", authed(s.handleInterfaceSave))
 	mux.Handle("DELETE /api/interfaces/{name}/{family}", authed(s.handleInterfaceDelete))

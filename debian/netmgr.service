@@ -11,9 +11,9 @@ Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20
 
-# Служба управляет сетевой конфигурацией — требуется root.
-User=root
-Group=root
+# Служба управляет сетевой конфигурацией — работает от root
+# (явный User= не указываем: systemd с User=root блокирует seteuid,
+# необходимый для песочницы apt при установке дополнений).
 WorkingDirectory=/var/lib/netmgr
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 StandardOutput=journal

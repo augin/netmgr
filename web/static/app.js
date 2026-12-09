@@ -1381,7 +1381,8 @@ function bindTabs() {
   });
   $$("[data-admintab]").forEach((b) => {
     b.addEventListener("click", () => {
-      state.adminTab = b.getAttribute("data-admintab") === "tls" ? "tls" : "main";
+      const tab = b.getAttribute("data-admintab");
+      state.adminTab = tab === "tls" ? "tls" : tab === "addons" ? "addons" : "main";
       render();
     });
   });
@@ -1404,8 +1405,9 @@ function vpnTabs() {
 // Вкладки страницы «Управление».
 function adminTabs() {
   return `<div class="tabs">
-    <button class="${state.adminTab === "tls" ? "" : "active"}" data-admintab="main" type="button">Основные</button>
+    <button class="${state.adminTab === "tls" || state.adminTab === "addons" ? "" : "active"}" data-admintab="main" type="button">Основные</button>
     <button class="${state.adminTab === "tls" ? "active" : ""}" data-admintab="tls" type="button">TLS и ACME</button>
+    <button class="${state.adminTab === "addons" ? "active" : ""}" data-admintab="addons" type="button">Дополнения</button>
   </div>`;
 }
 
@@ -2323,6 +2325,152 @@ function openVpnModal(tun, kind, forceNew) {
   ]);
 }
 
+// «Управление» → вкладка «Дополнения»: компоненты, которых нет в базовой
+// установке Debian, с установкой прямо из панели.
+async function renderAdminAddons() {
+  let data;
+  try {
+    data = await api("/api/addons");
+  } catch (err) {
+    $("#view").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+    return;
+  }
+  const items = data.addons || [];
+  const job = data.job;
+
+  $("#view").innerHTML = `
+    ${adminTabs()}
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Дополнения</h2>
+          <p>Компоненты, которые использует панель, но которых нет в базовой установке Debian</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Компонент</th><th>Статус</th><th>Способ установки</th><th></th></tr></thead>
+          <tbody>
+            ${items.map((it) => {
+              const a = it.addon;
+              const st = it.status || {};
+              const busy = job && job.running && job.addon_id === a.id;
+              return `
+              <tr>
+                <td>
+                  <strong>${esc(a.name)}</strong>
+                  <div class="muted small">${esc(a.description)}</div>
+                  ${a.note ? `<div class="muted small">${esc(a.note)}</div>` : ""}
+                </td>
+                <td>
+                  ${st.installed
+                    ? `<span class="badge badge-up"><span class="dot"></span>установлен</span>${st.version ? `<div class="muted small mono">${esc(st.version)}</div>` : ""}`
+                    : '<span class="badge badge-down">не установлен</span>'}
+                  ${st.detail ? `<div class="muted small">${esc(st.detail)}</div>` : ""}
+                </td>
+                <td>${a.method === "source" ? "из исходников" : "пакет Debian"}</td>
+                <td>
+                  <div class="row">
+                    ${busy
+                      ? '<span class="badge badge-accent">установка…</span>'
+                      : st.installed
+                        ? (a.critical
+                            ? '<span class="muted small">необходим для работы</span>'
+                            : `<button class="btn btn-sm btn-danger" data-addon-remove="${esc(a.id)}" type="button">Удалить</button>`)
+                        : `<button class="btn btn-sm btn-primary" data-addon-install="${esc(a.id)}" type="button">Установить</button>`}
+                  </div>
+                </td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="addon-job">${addonJobHTML(job)}</div>`;
+
+  $$("[data-addon-install]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-addon-install");
+      confirmDialog("Установка компонента",
+        "Установка скачивает пакеты из интернета и может занять несколько минут. Продолжить?",
+        async () => {
+          try {
+            await api(`/api/addons/${encodeURIComponent(id)}/install`, { method: "POST", body: {} });
+            toast("Установка запущена");
+            render();
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        });
+    });
+  });
+
+  $$("[data-addon-remove]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-addon-remove");
+      confirmDialog("Удаление компонента", "Удалить компонент и его пакеты?", async () => {
+        try {
+          await api(`/api/addons/${encodeURIComponent(id)}/remove`, { method: "POST", body: {} });
+          toast("Удаление запущено");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+  });
+
+  stopAddonsPolling();
+  if (job && job.running) {
+    state.addonTimer = setInterval(updateAddonsJob, 2000);
+  }
+}
+
+// Вывод выполняющейся операции.
+function addonJobHTML(job) {
+  if (!job) return "";
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>${job.action === "remove" ? "Удаление" : "Установка"}: ${esc(job.addon_id)}</h2>
+          <p>${job.running ? "выполняется…" : (job.error ? "завершилось ошибкой" : "завершено")}</p>
+        </div>
+        ${job.running ? '<span class="badge badge-accent">подождите</span>' : (job.error ? '<span class="badge badge-err">ошибка</span>' : '<span class="badge badge-up">готово</span>')}
+      </div>
+      ${job.error ? `<div class="alert alert-err">${esc(job.error)}</div>` : ""}
+      <pre class="code">${esc(job.output || "…")}</pre>
+    </div>`;
+}
+
+// Обновление вывода операции без перерисовки страницы.
+async function updateAddonsJob() {
+  try {
+    const data = await api("/api/addons");
+    const host = $("#addon-job");
+    if (!host) {
+      stopAddonsPolling();
+      return;
+    }
+    host.innerHTML = addonJobHTML(data.job);
+    if (!data.job || !data.job.running) {
+      stopAddonsPolling();
+      render();
+    }
+  } catch (e) {
+    stopAddonsPolling();
+  }
+}
+
+function stopAddonsPolling() {
+  if (state.addonTimer) {
+    clearInterval(state.addonTimer);
+    state.addonTimer = null;
+  }
+}
+
 // «Управление» → вкладка «TLS и ACME».
 async function renderAdminTLS() {
   let data;
@@ -2467,6 +2615,9 @@ async function renderAdmin() {
   if (state.adminTab === "tls") {
     return renderAdminTLS();
   }
+  if (state.adminTab === "addons") {
+    return renderAdminAddons();
+  }
   let ipv6 = { supported: false, enabled: false };
   try {
     ipv6 = await api("/api/ipv6");
@@ -2603,6 +2754,7 @@ async function render() {
     return;
   }
   stopTrafficPolling();
+  stopAddonsPolling();
   setChrome(true);
   const path = (location.hash || "#/dashboard").slice(1);
   const page = routes[path] || routes["/dashboard"];
