@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"netmgr/internal/netroute"
 )
 
 // PortForward — правило проброса порта (DNAT).
@@ -31,6 +33,11 @@ type State struct {
 	NATInterfaces []string      `json:"nat_interfaces"`
 	PortForwards  []PortForward `json:"port_forwards"`
 	Filter        FilterState   `json:"filter"`
+	// Статические маршруты (раздел «Маршрутизация и NAT» → «Маршруты»).
+	Routes []netroute.Route `json:"routes"`
+	// AppliedRoutes — что реально применено в системе (для удаления
+	// маршрутов, убранных из списка).
+	AppliedRoutes []netroute.Route `json:"applied_routes"`
 }
 
 var ifNameRe = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)

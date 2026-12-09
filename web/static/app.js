@@ -1392,6 +1392,20 @@ function bindTabs() {
       render();
     });
   });
+  $$("[data-routingtab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.routingTab = b.getAttribute("data-routingtab") === "routes" ? "routes" : "nat";
+      render();
+    });
+  });
+}
+
+// Вкладки страницы «Маршрутизация и NAT».
+function routingTabs() {
+  return `<div class="tabs">
+    <button class="${state.routingTab === "routes" ? "" : "active"}" data-routingtab="nat" type="button">NAT и форвардинг</button>
+    <button class="${state.routingTab === "routes" ? "active" : ""}" data-routingtab="routes" type="button">Маршруты</button>
+  </div>`;
 }
 
 // Вкладки страницы «VPN».
@@ -1885,7 +1899,227 @@ function openPfModal(pf, names) {
 
 /* ================= Маршрутизация и NAT ================= */
 
+// «Маршрутизация и NAT» → вкладка «Маршруты»: статические маршруты.
+async function renderStaticRoutes() {
+  const [data, ifacesData] = await Promise.all([
+    api("/api/static-routes"),
+    api("/api/interfaces"),
+  ]);
+  state.labels = collectLabels(ifacesData.interfaces, ifacesData.labels);
+  const names = ifacesData.interfaces.map((i) => i.name).filter((n) => n !== "lo");
+  const routes = data.routes || [];
+
+  $("#view").innerHTML = `
+    ${routingTabs()}
+    <div id="job-slot"></div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Статические маршруты</h2>
+          <p>Маршруты применяются сразу, сохраняются при перезагрузке и возвращаются при поднятии интерфейсов</p>
+        </div>
+        <button class="btn btn-primary" id="route-add" type="button">Добавить маршрут</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="col-switch"></th><th>Название</th><th>Сеть назначения</th><th>Шлюз</th><th>Интерфейс</th><th>Метрика</th><th></th></tr>
+          </thead>
+          <tbody>
+            ${routes.length ? routes.map((rt) => `
+              <tr>
+                <td>
+                  <label class="switch">
+                    <input type="checkbox" data-route-toggle="${esc(rt.id)}" ${rt.enabled ? "checked" : ""}>
+                    <span class="slider"></span>
+                  </label>
+                </td>
+                <td><strong>${esc(rt.name)}</strong></td>
+                <td class="mono">${esc(rt.destination)}</td>
+                <td class="mono">${esc(rt.gateway || "—")}</td>
+                <td class="mono">${rt.interface ? esc(ifaceTitle(rt.interface)) : "—"}</td>
+                <td>${esc(rt.metric || 0)}</td>
+                <td>
+                  <div class="row">
+                    <button class="btn btn-sm" data-route-edit="${esc(rt.id)}" type="button">Изменить</button>
+                    <button class="btn btn-sm btn-danger" data-route-del="${esc(rt.id)}" type="button">Удалить</button>
+                  </div>
+                </td>
+              </tr>`).join("") : '<tr><td colspan="7" class="muted">Маршрутов нет</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2>Фактические маршруты системы</h2><p>Полная таблица маршрутизации — на странице «Мониторинг»</p></div></div>
+      <div class="muted">Управляемые маршруты помечаются в таблице ядра обычным порядком; при выключении маршрута через тумблер он удаляется из системы.</div>
+    </div>`;
+
+  mountJobNotice();
+
+  $("#route-add").addEventListener("click", () => openRouteModal(null, names));
+
+  $$("[data-route-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rt = routes.find((x) => x.id === btn.getAttribute("data-route-edit"));
+      if (rt) openRouteModal(rt, names);
+    });
+  });
+
+  $$("[data-route-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-route-del");
+      const rt = routes.find((x) => x.id === id);
+      confirmDialog("Удаление маршрута",
+        `Удалить маршрут «${rt ? rt.name : id}» (${rt ? rt.destination : ""})?`,
+        async () => {
+          try {
+            await api(`/api/static-routes/${encodeURIComponent(id)}`, { method: "DELETE" });
+            toast("Маршрут удалён");
+            render();
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        });
+    });
+  });
+
+  $$("[data-route-toggle]").forEach((btn) => {
+    btn.addEventListener("change", () => {
+      const id = btn.getAttribute("data-route-toggle");
+      const rt = routes.find((x) => x.id === id);
+      if (!rt) return;
+      api(`/api/static-routes/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: Object.assign({}, rt, { enabled: btn.checked }),
+      }).then(() => {
+        toast(btn.checked ? "Маршрут включён" : "Маршрут выключен");
+        render();
+      }).catch((err) => {
+        toast(err.message, "err");
+        render();
+      });
+    });
+  });
+}
+
+// Форма статического маршрута (в стиле Keenetic).
+function openRouteModal(route, names) {
+  const isNew = !route;
+  const rt = route || { enabled: true, name: "", destination: "default", gateway: "", interface: "", metric: 0 };
+
+  // Тип назначения и разбор существующего маршрута.
+  let destType = "subnet";
+  let destIP = "";
+  let destMask = "255.255.255.0";
+  if (rt.destination === "default") {
+    destType = "default";
+  } else {
+    const parts = String(rt.destination).split("/");
+    destIP = parts[0] || "";
+    const prefix = parts[1] || "32";
+    destMask = prefixToMask(parseInt(prefix, 10));
+    destType = (prefix === "32" || prefix === "128") ? "host" : "subnet";
+  }
+
+  const body = el(`<div>
+    <div class="checks mb-12">
+      ${chk("rt-enabled", "Включить маршрут", rt.enabled)}
+    </div>
+    <div class="form-grid">
+      ${fld("rt-name", "Название", rt.name || "", { help: "Например: «Сервер 1С»" })}
+      ${sel("rt-type", "Тип назначения", destType, [
+        ["subnet", "Подсеть"],
+        ["host", "IP-адрес"],
+        ["default", "По умолчанию (default)"],
+      ])}
+    </div>
+
+    <div class="addr-group" id="rt-dest">
+      <div class="group-label">Сеть назначения</div>
+      <div class="addr-row">
+        ${fld("rt-ip", "IP-адрес назначения", destIP)}
+        ${sel("rt-mask", "Маска подсети", destMask, maskOptions(false))}
+      </div>
+    </div>
+
+    <div class="form-grid mt-16">
+      ${fld("rt-gateway", "Шлюз", rt.gateway || "", { help: "Например: 10.1.0.1 — или оставьте пустым при маршруте через интерфейс" })}
+      ${sel("rt-iface", "Интерфейс", rt.interface || "", [["", "Не указан"]].concat(names.map((n) => [n, ifaceTitle(n)])))}
+      ${fld("rt-metric", "Метрика", rt.metric || 0, { type: "number", help: "Чем меньше, тем предпочтительнее маршрут" })}
+    </div>
+  </div>`);
+
+  const sync = () => {
+    const type = $("#rt-type", body).value;
+    $("#rt-dest", body).style.display = type === "default" ? "none" : "";
+    const ipVal = $("#rt-ip", body).value.trim();
+    const v6 = ipVal.includes(":");
+    const maskSel = $("#rt-mask", body);
+    if (maskSel.dataset.v6 !== String(v6)) {
+      maskSel.innerHTML = maskOptions(v6).map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+      maskSel.dataset.v6 = String(v6);
+    }
+    // Для IP-адреса маска фиксируется максимальной.
+    if (type === "host") {
+      maskSel.value = v6 ? "128" : "255.255.255.255";
+    }
+    maskSel.disabled = type !== "subnet";
+  };
+  body.addEventListener("change", sync);
+  body.addEventListener("input", sync);
+
+  openModal(isNew ? "Новый маршрут" : `Маршрут «${rt.name}»`, body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: isNew ? "Добавить" : "Сохранить",
+      primary: true,
+      onClick: async (root) => {
+        const type = $("#rt-type", root).value;
+        let destination = "default";
+        if (type !== "default") {
+          const ip = $("#rt-ip", root).value.trim();
+          const prefix = type === "host" ? ($("#rt-ip", root).value.includes(":") ? 128 : 32) : maskToPrefix($("#rt-mask", root).value);
+          destination = `${ip}/${prefix}`;
+        }
+        const payload = {
+          id: route ? route.id : "",
+          name: $("#rt-name", root).value.trim(),
+          enabled: $("#rt-enabled", root).checked,
+          destination,
+          gateway: $("#rt-gateway", root).value.trim(),
+          interface: $("#rt-iface", root).value,
+          metric: parseInt($("#rt-metric", root).value, 10) || 0,
+        };
+        if (!payload.name) {
+          toast("Укажите название маршрута", "err");
+          return;
+        }
+        try {
+          if (isNew) {
+            await api("/api/static-routes", { method: "POST", body: payload });
+          } else {
+            await api(`/api/static-routes/${encodeURIComponent(route.id)}`, { method: "PUT", body: payload });
+          }
+          closeModal();
+          toast("Маршрут сохранён и применён");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+
+  sync();
+}
+
 async function renderRouting() {
+  if (state.routingTab === "routes") {
+    return renderStaticRoutes();
+  }
   const [fw, ifacesData] = await Promise.all([
     api("/api/firewall"),
     api("/api/interfaces"),
@@ -1894,6 +2128,7 @@ async function renderRouting() {
   state.labels = collectLabels(ifacesData.interfaces, ifacesData.labels);
 
   $("#view").innerHTML = `
+    ${routingTabs()}
     <div id="job-slot"></div>
 
     <div class="panel">

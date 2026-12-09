@@ -14,11 +14,12 @@ import (
 	"netmgr/internal/auth"
 	"netmgr/internal/config"
 	"netmgr/internal/firewall"
+	"netmgr/internal/netroute"
 	"netmgr/internal/server"
 	"netmgr/internal/sysctlx"
 )
 
-const version = "1.0.18"
+const version = "1.0.19"
 
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmsgprefix)
@@ -38,6 +39,8 @@ func main() {
 		cmdHash(os.Args[2:])
 	case "print-rules":
 		cmdPrintRules(os.Args[2:])
+	case "apply-routes":
+		cmdApplyRoutes(os.Args[2:])
 	case "version":
 		fmt.Println("netmgr", version)
 	case "-h", "--help", "help":
@@ -57,6 +60,7 @@ func usage() {
   netmgr passwd [-config PATH]                    смена пароля администратора
   netmgr hash [пароль]                            вывести хеш пароля
   netmgr print-rules [-config PATH]               показать правила nftables
+  netmgr apply-routes [-config PATH]              применить статические маршруты
   netmgr version                                  версия
 
 При первом запуске создаётся конфигурация с случайным паролем администратора.
@@ -95,6 +99,13 @@ func cmdServe(args []string) {
 	if _, err := engine.Apply(state); err != nil {
 		log.Printf("внимание: не удалось применить правила nftables: %v", err)
 	}
+
+	// Статические маршруты: восстановление при загрузке и скрипт if-up.d.
+	exe, _ := os.Executable()
+	if exe == "" {
+		exe = "/usr/bin/netmgr"
+	}
+	server.ApplyRoutesAtStartup(state, "/etc/network/if-up.d/netmgr-routes", exe)
 
 	logger := audit.New(cfg.AuditFile)
 	logger.Log("system", "-", "service.start", fmt.Sprintf("netmgr %s", version))
@@ -187,4 +198,35 @@ func cmdPrintRules(args []string) {
 		log.Fatalf("состояние: %v", err)
 	}
 	fmt.Print(firewall.RenderState(state))
+}
+
+// cmdApplyRoutes применяет статические маршруты из состояния службы.
+// Используется из /etc/network/if-up.d: маршруты через интерфейс
+// удаляются ядром при его падении и возвращаются при поднятии.
+func cmdApplyRoutes(args []string) {
+	fs := flag.NewFlagSet("apply-routes", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultConfigPath, "путь к конфигурационному файлу")
+	_ = fs.Parse(args)
+
+	cfg, _, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("конфигурация: %v", err)
+	}
+	state, err := firewall.LoadState(cfg.StateFile)
+	if err != nil {
+		log.Fatalf("состояние: %v", err)
+	}
+	enabled := make([]netroute.Route, 0, len(state.Routes))
+	for _, route := range state.Routes {
+		if route.Enabled {
+			enabled = append(enabled, route)
+		}
+	}
+	out, err := netroute.ApplyOnly(enabled)
+	if strings.TrimSpace(out) != "" {
+		fmt.Println(out)
+	}
+	if err != nil {
+		log.Fatalf("маршруты: %v", err)
+	}
 }
