@@ -191,6 +191,86 @@ html, body {
 .kv-row .k { color: var(--text-dim); }
 .kv-row .v { font-weight: 600; text-align: right; }
 
+/* блоки интерфейсов в карточке «Интернет» и графики (как в Keenetic) */
+.sys-group-title {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  font-weight: 700;
+  color: var(--text-dim);
+  margin: 14px 0 6px;
+}
+.sys-group-title:first-of-type { margin-top: 2px; }
+.wan-block {
+  border-top: 1px dashed var(--border);
+  padding: 14px 0;
+}
+.wan-block:first-child { border-top: none; padding-top: 2px; }
+.wan-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.wan-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.chart-wrap { position: relative; }
+.chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  background: var(--bg-soft);
+  border-radius: 8px;
+  cursor: crosshair;
+}
+.chart-frame { stroke: var(--border-strong); stroke-dasharray: 3 3; fill: none; }
+.chart-label { fill: var(--text-dim); font-size: 11px; }
+.chart-line-rx { fill: none; stroke: var(--ok); stroke-width: 2; stroke-linejoin: round; }
+.chart-line-tx { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.chart-max {
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+.chart-empty { padding: 34px 0; text-align: center; font-size: 13px; }
+.chart-legend {
+  display: flex;
+  gap: 18px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text-dim);
+  flex-wrap: wrap;
+}
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.chart-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.dot-rx { background: var(--ok); }
+.dot-tx { background: var(--accent); }
+.chart-tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 8px 11px;
+  font-size: 12px;
+  box-shadow: var(--shadow);
+  z-index: 5;
+  min-width: 150px;
+}
+.chart-tooltip .tt-time { color: var(--text-dim); margin-bottom: 5px; }
+.chart-tooltip .tt-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  justify-content: space-between;
+}
+.chart-tooltip .tt-row .chart-dot { margin-right: auto; }
+.spark-bar { fill: rgba(0, 152, 217, 0.7); }
+.spark { vertical-align: middle; }
+.sys-chart { display: inline-flex; align-items: center; gap: 10px; }
+
 .panel {
   background: var(--card);
   border: 1px solid var(--border);

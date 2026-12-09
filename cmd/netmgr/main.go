@@ -18,7 +18,7 @@ import (
 	"netmgr/internal/sysctlx"
 )
 
-const version = "1.0.9"
+const version = "1.0.10"
 
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmsgprefix)

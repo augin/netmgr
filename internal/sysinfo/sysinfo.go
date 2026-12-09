@@ -109,17 +109,115 @@ func DNSServers() []string {
 	return out
 }
 
-// NetCounters возвращает счётчики трафика интерфейса в байтах.
-func NetCounters(dev string) (rx, tx uint64, err error) {
-	rx, err = readCounter(dev, "rx_bytes")
+// CPU возвращает счётчики времени CPU из /proc/stat (в тиках):
+// суммарное и простой. Разница между замерами даёт загрузку в процентах.
+func CPU() (total, idle uint64, err error) {
+	data, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, 0, fmt.Errorf("чтение /proc/stat: %w", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "cpu ") {
+			continue
+		}
+		fields := strings.Fields(line)[1:] // пропускаем имя "cpu"
+		var values []uint64
+		for _, f := range fields {
+			v, convErr := strconv.ParseUint(f, 10, 64)
+			if convErr != nil {
+				break
+			}
+			values = append(values, v)
+		}
+		if len(values) < 5 {
+			return 0, 0, fmt.Errorf("/proc/stat: мало полей")
+		}
+		for _, v := range values {
+			total += v
+		}
+		// idle + iowait
+		idle = values[3] + values[4]
+		return total, idle, nil
+	}
+	return 0, 0, fmt.Errorf("/proc/stat: строка cpu не найдена")
+}
+
+// Conntrack возвращает число активных соединений и лимит conntrack.
+// Если модуль conntrack не загружен — возвращает ошибку.
+func Conntrack() (count, max uint64, err error) {
+	count, err = readUint("/proc/sys/net/netfilter/nf_conntrack_count")
 	if err != nil {
 		return 0, 0, err
 	}
-	tx, err = readCounter(dev, "tx_bytes")
+	max, err = readUint("/proc/sys/net/netfilter/nf_conntrack_max")
 	if err != nil {
 		return 0, 0, err
 	}
-	return rx, tx, nil
+	return count, max, nil
+}
+
+func readUint(path string) (uint64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, fmt.Errorf("чтение %s: %w", path, err)
+	}
+	value, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("разбор %s: %w", path, err)
+	}
+	return value, nil
+}
+
+// NetStats — счётчики и характеристики сетевого интерфейса.
+type NetStats struct {
+	RxBytes   uint64 `json:"rx_bytes"`
+	RxPackets uint64 `json:"rx_packets"`
+	RxErrors  uint64 `json:"rx_errors"`
+	RxDropped uint64 `json:"rx_dropped"`
+	TxBytes   uint64 `json:"tx_bytes"`
+	TxPackets uint64 `json:"tx_packets"`
+	TxErrors  uint64 `json:"tx_errors"`
+	TxDropped uint64 `json:"tx_dropped"`
+	// Speed — скорость линии в Мбит/с; -1, если неизвестна.
+	Speed int64 `json:"speed"`
+}
+
+// GetNetStats возвращает счётчики трафика и скорость интерфейса.
+func GetNetStats(dev string) (NetStats, error) {
+	var st NetStats
+	var err error
+	if st.RxBytes, err = readCounter(dev, "rx_bytes"); err != nil {
+		return st, err
+	}
+	if st.RxPackets, err = readCounter(dev, "rx_packets"); err != nil {
+		return st, err
+	}
+	if st.RxErrors, err = readCounter(dev, "rx_errors"); err != nil {
+		return st, err
+	}
+	if st.RxDropped, err = readCounter(dev, "rx_dropped"); err != nil {
+		return st, err
+	}
+	if st.TxBytes, err = readCounter(dev, "tx_bytes"); err != nil {
+		return st, err
+	}
+	if st.TxPackets, err = readCounter(dev, "tx_packets"); err != nil {
+		return st, err
+	}
+	if st.TxErrors, err = readCounter(dev, "tx_errors"); err != nil {
+		return st, err
+	}
+	if st.TxDropped, err = readCounter(dev, "tx_dropped"); err != nil {
+		return st, err
+	}
+
+	st.Speed = -1
+	if data, speedErr := os.ReadFile(fmt.Sprintf("/sys/class/net/%s/speed", dev)); speedErr == nil {
+		if v, convErr := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64); convErr == nil {
+			st.Speed = v
+		}
+	}
+	return st, nil
 }
 
 func readCounter(dev, name string) (uint64, error) {

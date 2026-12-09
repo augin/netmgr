@@ -148,6 +148,56 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleTraffic возвращает счётчики трафика интерфейсов и системные метрики
+// для графиков на странице «Мониторинг» (опрашивается периодически).
+func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
+	ifaces, err := s.live.Interfaces(nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.withLabels(ifaces)
+	ifaces = hideLoopback(ifaces)
+
+	list := make([]map[string]any, 0, len(ifaces))
+	for _, iface := range ifaces {
+		stats, err := sysinfo.GetNetStats(iface.Name)
+		if err != nil {
+			continue
+		}
+		list = append(list, map[string]any{
+			"name":       iface.Name,
+			"label":      iface.Label,
+			"up":         iface.Up,
+			"state":      iface.State,
+			"mac":        iface.MAC,
+			"mtu":        iface.MTU,
+			"addresses":  iface.Addresses,
+			"speed":      stats.Speed,
+			"rx_bytes":   stats.RxBytes,
+			"tx_bytes":   stats.TxBytes,
+			"rx_packets": stats.RxPackets,
+			"tx_packets": stats.TxPackets,
+			"rx_errors":  stats.RxErrors,
+			"tx_errors":  stats.TxErrors,
+			"rx_dropped": stats.RxDropped,
+			"tx_dropped": stats.TxDropped,
+		})
+	}
+
+	resp := map[string]any{"interfaces": list}
+	if total, idle, err := sysinfo.CPU(); err == nil {
+		resp["cpu"] = map[string]any{"total": total, "idle": idle}
+	}
+	if memTotal, memAvailable, err := sysinfo.Memory(); err == nil {
+		resp["mem"] = map[string]any{"total": memTotal, "available": memAvailable}
+	}
+	if count, max, err := sysinfo.Conntrack(); err == nil {
+		resp["conntrack"] = map[string]any{"count": count, "max": max}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 // internetInfo собирает сведения для карточки «Интернет»: интерфейс
 // с маршрутом по умолчанию (или помеченный названием WAN), адреса,
 // шлюз, DNS и счётчики трафика.
@@ -187,9 +237,10 @@ func (s *Server) internetInfo(routes []netif.Route, ifaces []netif.Interface) ma
 		info["state"] = iface.State
 		info["addresses"] = iface.Addresses
 	}
-	if rx, tx, err := sysinfo.NetCounters(dev); err == nil {
-		info["rx_bytes"] = rx
-		info["tx_bytes"] = tx
+	if stats, err := sysinfo.GetNetStats(dev); err == nil {
+		info["rx_bytes"] = stats.RxBytes
+		info["tx_bytes"] = stats.TxBytes
+		info["speed"] = stats.Speed
 	}
 	return info
 }

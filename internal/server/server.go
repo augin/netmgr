@@ -232,6 +232,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/jobs/{id}/confirm", authed(s.handleJobConfirm))
 	mux.Handle("POST /api/jobs/{id}/revert", authed(s.handleJobRevert))
 	mux.Handle("GET /api/firewall", authed(s.handleFirewall))
+	mux.Handle("GET /api/traffic", authed(s.handleTraffic))
 	mux.Handle("GET /api/firewall/filter", authed(s.handleFilterGet))
 	mux.Handle("PUT /api/firewall/filter", authed(s.handleFilterPut))
 	mux.Handle("PUT /api/firewall/forwarding", authed(s.handleForwarding))

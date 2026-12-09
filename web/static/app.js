@@ -116,6 +116,268 @@ function fmtMem(sys) {
   return `${fmtBytes(total - available)} из ${fmtBytes(total)}`;
 }
 
+// Скорость в битах (как в Keenetic: «16,1 Мбит/с»).
+function fmtBits(value) {
+  const units = ["бит/с", "кбит/с", "Мбит/с", "Гбит/с"];
+  let v = Number(value);
+  if (!isFinite(v) || v < 0) return "—";
+  let i = 0;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return `${v.toLocaleString("ru-RU", { maximumFractionDigits: i === 0 ? 0 : 1 })} ${units[i]}`;
+}
+
+// Время работы в формате Keenetic: «5 дн. 04:46:41».
+function fmtUptimeFull(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d} дн. ${p(h)}:${p(m)}:${p(s % 60)}`;
+}
+
+// Текущие дата и время: «09.12.2026 17:22:43».
+function fmtNow() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/* ================= трафик: опрос и графики ================= */
+
+const traffic = {
+  samples: [], // {t, ifaces: {name: {rxRate, txRate}}, cpuPct, memPct}
+  last: null, // предыдущий снимок сырых счётчиков
+  timer: null,
+  limit: 120, // 120 замеров × 3 с ≈ 6 минут истории
+};
+
+function startTrafficPolling() {
+  if (traffic.timer) return;
+  sampleTraffic();
+  traffic.timer = setInterval(sampleTraffic, 3000);
+}
+
+function stopTrafficPolling() {
+  if (traffic.timer) {
+    clearInterval(traffic.timer);
+    traffic.timer = null;
+  }
+}
+
+async function sampleTraffic() {
+  try {
+    const data = await api("/api/traffic");
+    const now = Date.now() / 1000;
+    const prev = traffic.last;
+
+    let cpuPct = null;
+    if (prev && prev.cpu && data.cpu) {
+      const dTotal = data.cpu.total - prev.cpu.total;
+      const dIdle = data.cpu.idle - prev.cpu.idle;
+      if (dTotal > 0) cpuPct = Math.max(0, Math.min(100, (1 - dIdle / dTotal) * 100));
+    }
+    const memPct = data.mem && data.mem.total
+      ? (1 - data.mem.available / data.mem.total) * 100
+      : null;
+
+    const raw = {};
+    const ifaces = {};
+    (data.interfaces || []).forEach((i) => {
+      let rxRate = 0;
+      let txRate = 0;
+      const p = prev && prev.ifaces[i.name];
+      if (p) {
+        const dt = now - prev.t;
+        if (dt > 0) {
+          rxRate = Math.max(0, ((i.rx_bytes - p.rx) / dt) * 8);
+          txRate = Math.max(0, ((i.tx_bytes - p.tx) / dt) * 8);
+        }
+      }
+      raw[i.name] = { rx: i.rx_bytes, tx: i.tx_bytes };
+      ifaces[i.name] = { rxRate, txRate, info: i };
+    });
+
+    traffic.last = { t: now, ifaces: raw, cpu: data.cpu };
+    traffic.samples.push({ t: now, ifaces, cpuPct, memPct });
+    while (traffic.samples.length > traffic.limit) traffic.samples.shift();
+
+    updateMonitoring(data);
+  } catch (e) {
+    /* панель обновится при следующем опросе */
+  }
+}
+
+// Обновление динамических частей карточек (без перерисовки страницы).
+function updateMonitoring(data) {
+  if (!$("#inet-blocks")) return;
+
+  (data.interfaces || []).forEach((i) => {
+    const chartHost = document.getElementById("chart-" + i.name);
+    if (chartHost) chartHost.innerHTML = speedChartSVG(i.name);
+
+    const last = traffic.samples[traffic.samples.length - 1];
+    const cur = last && last.ifaces[i.name];
+    const rxEl = document.getElementById("rate-rx-" + i.name);
+    const txEl = document.getElementById("rate-tx-" + i.name);
+    if (rxEl) rxEl.textContent = fmtBits(cur ? cur.rxRate : 0);
+    if (txEl) txEl.textContent = fmtBits(cur ? cur.txRate : 0);
+
+    const trxEl = document.getElementById("tot-rx-" + i.name);
+    const ttxEl = document.getElementById("tot-tx-" + i.name);
+    if (trxEl) trxEl.textContent = fmtBytes(i.rx_bytes);
+    if (ttxEl) ttxEl.textContent = fmtBytes(i.tx_bytes);
+
+    const maxEl = document.getElementById("chartmax-" + i.name);
+    if (maxEl) maxEl.textContent = fmtBits(chartMax(i.name));
+  });
+
+  const hist = (key) => traffic.samples.map((s) => (s[key] == null ? 0 : s[key]));
+  const sparkCpu = $("#spark-cpu");
+  if (sparkCpu) sparkCpu.innerHTML = sparklineSVG(hist("cpuPct"), 100);
+  const sparkMem = $("#spark-mem");
+  if (sparkMem) sparkMem.innerHTML = sparklineSVG(hist("memPct"), 100);
+
+  const last = traffic.samples[traffic.samples.length - 1];
+  const cpuVal = $("#val-cpu");
+  if (cpuVal) cpuVal.textContent = last && last.cpuPct != null ? `${last.cpuPct.toFixed(0)}%` : "—";
+  const memVal = $("#val-mem");
+  if (memVal && data.mem) {
+    memVal.textContent = `${(last && last.memPct != null ? last.memPct.toFixed(0) : "—")}% (${fmtBytes(data.mem.total - data.mem.available)} / ${fmtBytes(data.mem.total)})`;
+  }
+  const timeVal = $("#val-time");
+  if (timeVal) timeVal.textContent = fmtNow();
+  const connVal = $("#val-conn");
+  if (connVal) {
+    connVal.textContent = data.conntrack
+      ? `${data.conntrack.count.toLocaleString("ru-RU")} / ${data.conntrack.max.toLocaleString("ru-RU")}`
+      : "—";
+  }
+}
+
+// Максимум шкалы графика интерфейса.
+function chartMax(name) {
+  let max = 0;
+  traffic.samples.forEach((s) => {
+    const it = s.ifaces[name];
+    if (it) max = Math.max(max, it.rxRate, it.txRate);
+  });
+  return niceCeil(max || 1);
+}
+
+function niceCeil(v) {
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  return Math.ceil(v / p) * p;
+}
+
+// SVG-график скорости интерфейса (приём/передача) в духе Keenetic.
+function speedChartSVG(name) {
+  const series = traffic.samples.map((s) => {
+    const it = s.ifaces[name];
+    return { t: s.t, rx: it ? it.rxRate : 0, tx: it ? it.txRate : 0 };
+  });
+  if (series.length < 2) {
+    return '<div class="chart-empty muted">Сбор данных…</div>';
+  }
+
+  const W = 600;
+  const H = 150;
+  const padL = 6;
+  const padR = 6;
+  const padT = 10;
+  const padB = 22;
+  const max = chartMax(name);
+  const x = (i) => padL + (i / (series.length - 1)) * (W - padL - padR);
+  const y = (v) => padT + (1 - v / max) * (H - padT - padB);
+  const line = (key) => series.map((p, i) => `${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join(" ");
+  const area = (key) =>
+    `${padL},${(H - padB).toFixed(1)} ${line(key)} ${x(series.length - 1).toFixed(1)},${(H - padB).toFixed(1)}`;
+
+  const safe = name.replace(/[^a-zA-Z0-9]/g, "");
+  const tFmt = (ts) => new Date(ts * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" data-iface="${esc(name)}">
+      <defs>
+        <linearGradient id="rxg${safe}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#26a269" stop-opacity="0.30"/>
+          <stop offset="100%" stop-color="#26a269" stop-opacity="0.02"/>
+        </linearGradient>
+        <linearGradient id="txg${safe}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#1a7ee0" stop-opacity="0.30"/>
+          <stop offset="100%" stop-color="#1a7ee0" stop-opacity="0.02"/>
+        </linearGradient>
+      </defs>
+      <rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" class="chart-frame"/>
+      <polygon points="${area("tx")}" fill="url(#txg${safe})"/>
+      <polygon points="${area("rx")}" fill="url(#rxg${safe})"/>
+      <polyline points="${line("tx")}" class="chart-line-tx"/>
+      <polyline points="${line("rx")}" class="chart-line-rx"/>
+      <text x="${padL + 4}" y="${H - 6}" class="chart-label">${tFmt(series[0].t)}</text>
+      <text x="${W - padR - 4}" y="${H - 6}" class="chart-label" text-anchor="end">${tFmt(series[series.length - 1].t)}</text>
+    </svg>`;
+}
+
+// Спарклайн загрузки (как ndw-load-chart в Keenetic).
+function sparklineSVG(values, max) {
+  const W = 160;
+  const H = 20;
+  const n = 60;
+  const vals = values.slice(-n);
+  const step = W / n;
+  const bars = vals.map((v, i) => {
+    const h = Math.max(1.5, (Math.max(0, v) / max) * H);
+    return `<rect x="${(i * step).toFixed(1)}" y="${(H - h).toFixed(1)}" height="${h.toFixed(1)}" width="2" class="spark-bar"/>`;
+  }).join("");
+  return `<svg class="spark" width="${W}" height="${H}"><g>${bars}</g></svg>`;
+}
+
+// Подсказка при наведении на график (делегирование — переживает перерисовку SVG).
+function bindChartTooltip() {
+  const host = $("#inet-blocks");
+  if (!host || host._tooltipBound) return;
+  host._tooltipBound = true;
+
+  host.addEventListener("mousemove", (e) => {
+    const svg = e.target.closest(".chart-svg");
+    hideChartTooltip();
+    if (!svg) return;
+    const name = svg.dataset.iface;
+    const series = traffic.samples;
+    if (series.length < 2) return;
+
+    const rect = svg.getBoundingClientRect();
+    const rel = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const idx = Math.round(rel * (series.length - 1));
+    const sample = series[idx];
+    const cur = sample && sample.ifaces[name];
+    const tip = document.getElementById("tip-" + name);
+    const wrap = svg.closest(".chart-wrap");
+    if (!tip || !wrap || !cur) return;
+
+    tip.innerHTML = `
+      <div class="tt-time">${esc(new Date(sample.t * 1000).toLocaleTimeString("ru-RU"))}</div>
+      <div class="tt-row"><span class="chart-dot dot-rx"></span><span>Прием</span><strong>${esc(fmtBits(cur.rxRate))}</strong></div>
+      <div class="tt-row"><span class="chart-dot dot-tx"></span><span>Передача</span><strong>${esc(fmtBits(cur.txRate))}</strong></div>`;
+    tip.classList.remove("hidden");
+
+    const wrapRect = wrap.getBoundingClientRect();
+    let left = e.clientX - wrapRect.left + 14;
+    if (left + 170 > wrapRect.width) left = e.clientX - wrapRect.left - 174;
+    tip.style.left = `${Math.max(0, left)}px`;
+    tip.style.top = `${Math.max(0, e.clientY - wrapRect.top - 10)}px`;
+  });
+
+  host.addEventListener("mouseleave", hideChartTooltip);
+}
+
+function hideChartTooltip() {
+  $$(".chart-tooltip").forEach((t) => t.classList.add("hidden"));
+}
+
 /* ================= названия интерфейсов (WAN, LAN…) ================= */
 
 const LABEL_PRESETS = ["WAN", "LAN", "DMZ", "VPN", "Wi-Fi", "Магистраль"];
@@ -401,16 +663,55 @@ function updateCountdown() {
 
 /* ================= Мониторинг ================= */
 
+// Блок интерфейса в карточке «Интернет» (как wan-connection в Keenetic):
+// статус, график скорости, легенда и свойства.
+function wanBlockHTML(i, data) {
+  const title = i.label ? `${i.label} (${i.name})` : i.name;
+  const v4 = (i.addresses || []).find((a) => !String(a).includes(":"));
+  const mask = v4 ? prefixToMask(String(v4).split("/")[1] || "32") : "";
+  const isWAN = data.internet && data.internet.interface === i.name;
+  const ether = i.mac && i.mac !== "00:00:00:00:00:00";
+  return `
+  <div class="wan-block">
+    <div class="wan-head">
+      <div class="wan-title">
+        <strong>${esc(title)}</strong>
+        <span class="muted">${ether ? "Ethernet" : "Виртуальный"}</span>
+        ${i.up ? '<span class="badge badge-up"><span class="dot"></span>Подключено</span>' : '<span class="badge badge-down">Отключено</span>'}
+      </div>
+    </div>
+    <div class="chart-wrap">
+      <div class="chart-max" id="chartmax-${esc(i.name)}">—</div>
+      <div id="chart-${esc(i.name)}"><div class="chart-empty muted">Сбор данных…</div></div>
+      <div class="chart-tooltip hidden" id="tip-${esc(i.name)}"></div>
+    </div>
+    <div class="chart-legend">
+      <span class="legend-item"><span class="chart-dot dot-rx"></span>Прием: <strong id="rate-rx-${esc(i.name)}">—</strong></span>
+      <span class="legend-item"><span class="chart-dot dot-tx"></span>Передача: <strong id="rate-tx-${esc(i.name)}">—</strong></span>
+    </div>
+    <div class="kv">
+      <div class="kv-row"><span class="k">IP-адрес</span><span class="v mono">${esc((i.addresses || []).join(", ") || "—")}</span></div>
+      ${mask ? `<div class="kv-row"><span class="k">Маска подсети</span><span class="v mono">${esc(mask)}</span></div>` : ""}
+      ${isWAN && data.internet.gateway ? `<div class="kv-row"><span class="k">Шлюз</span><span class="v mono">${esc(data.internet.gateway)}</span></div>` : ""}
+      <div class="kv-row"><span class="k">MAC-адрес</span><span class="v mono">${esc(i.mac || "—")}</span></div>
+      ${Number(i.speed) > 0 ? `<div class="kv-row"><span class="k">Скорость линии</span><span class="v">${esc(i.speed)} Мбит/с</span></div>` : ""}
+      <div class="kv-row"><span class="k">Принято</span><span class="v" id="tot-rx-${esc(i.name)}">${esc(fmtBytes(i.rx_bytes))}</span></div>
+      <div class="kv-row"><span class="k">Отправлено</span><span class="v" id="tot-tx-${esc(i.name)}">${esc(fmtBytes(i.tx_bytes))}</span></div>
+    </div>
+  </div>`;
+}
+
 async function renderDashboard() {
-  const [data, fw] = await Promise.all([
+  const [data, fw, tr] = await Promise.all([
     api("/api/overview"),
     api("/api/firewall/filter"),
+    api("/api/traffic"),
   ]);
   state.labels = collectLabels(data.interfaces, state.labels);
   const rules = fw.filter.rules || [];
   const activeRules = rules.filter((r) => r.enabled).length;
   const sys = data.system || {};
-  const internet = data.internet || null;
+  const ifaces = tr.interfaces || [];
 
   $("#view").innerHTML = `
     <div id="job-slot"></div>
@@ -422,35 +723,32 @@ async function renderDashboard() {
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.5 2 2.5 13 0 15M10 2.5c-2.5 2-2.5 13 0 15"/></svg>
           </div>
           <h3>Интернет</h3>
-          <span class="grow"></span>
-          ${internet && internet.up ? '<span class="badge badge-up"><span class="dot"></span>Подключено</span>' : '<span class="badge badge-down">Отключено</span>'}
         </div>
-        ${internet ? `
-        <div class="kv">
-          <div class="kv-row"><span class="k">Интерфейс</span><span class="v">${esc(ifaceTitle(internet.interface))}</span></div>
-          <div class="kv-row"><span class="k">IP-адрес</span><span class="v mono">${esc((internet.addresses || []).join(", ") || "—")}</span></div>
-          <div class="kv-row"><span class="k">Шлюз</span><span class="v mono">${esc(internet.gateway || "—")}</span></div>
-          <div class="kv-row"><span class="k">DNS-серверы</span><span class="v mono">${esc((internet.dns || []).join(", ") || "—")}</span></div>
-          <div class="kv-row"><span class="k">Принято</span><span class="v">${esc(fmtBytes(internet.rx_bytes))}</span></div>
-          <div class="kv-row"><span class="k">Отправлено</span><span class="v">${esc(fmtBytes(internet.tx_bytes))}</span></div>
-        </div>` : '<div class="muted">Интерфейс с маршрутом по умолчанию не найден</div>'}
+        <div id="inet-blocks">
+          ${ifaces.length ? ifaces.map((i) => wanBlockHTML(i, data)).join("") : '<div class="muted">Нет интерфейсов</div>'}
+        </div>
       </div>
 
-      <div class="card card-lg">
+      <div class="card card-lg" id="system-card">
         <div class="card-head">
           <div class="card-icon">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="5" width="10" height="10" rx="2"/><path d="M8 2.5v2M12 2.5v2M8 15.5v2M12 15.5v2M2.5 8h2M2.5 12h2M15.5 8h2M15.5 12h2"/></svg>
           </div>
           <h3>О системе</h3>
         </div>
+        <div class="sys-group-title">Система</div>
         <div class="kv">
-          <div class="kv-row"><span class="k">Устройство</span><span class="v">${esc(sys.hostname || "—")}</span></div>
-          <div class="kv-row"><span class="k">Система</span><span class="v">${esc(sys.os || "—")}</span></div>
+          <div class="kv-row"><span class="k">ЦП</span><span class="v sys-chart"><span id="spark-cpu"></span><span id="val-cpu">—</span></span></div>
+          <div class="kv-row"><span class="k">ОЗУ</span><span class="v sys-chart"><span id="spark-mem"></span><span id="val-mem">—</span></span></div>
+          <div class="kv-row"><span class="k">Время работы</span><span class="v">${esc(fmtUptimeFull(sys.uptime_seconds || 0))}</span></div>
+          <div class="kv-row"><span class="k">Текущее время</span><span class="v" id="val-time">${esc(fmtNow())}</span></div>
+          <div class="kv-row"><span class="k">Активные соединения</span><span class="v" id="val-conn">—</span></div>
+        </div>
+        <div class="sys-group-title">Обновления системы</div>
+        <div class="kv">
+          <div class="kv-row"><span class="k">Версия ОС</span><span class="v">${esc(sys.os || "—")}</span></div>
           <div class="kv-row"><span class="k">Ядро</span><span class="v mono">${esc(sys.kernel || "—")}</span></div>
           <div class="kv-row"><span class="k">Версия ПО</span><span class="v mono">netmgr ${esc(sys.version || "")}</span></div>
-          <div class="kv-row"><span class="k">Работает</span><span class="v">${esc(fmtUptime(sys.uptime_seconds || 0))}</span></div>
-          <div class="kv-row"><span class="k">Загрузка CPU</span><span class="v mono">${esc(fmtLoad(sys))}</span></div>
-          <div class="kv-row"><span class="k">Память</span><span class="v">${esc(fmtMem(sys))}</span></div>
         </div>
       </div>
     </div>
@@ -527,6 +825,8 @@ async function renderDashboard() {
       </div>
     </div>`;
   mountJobNotice(data.pending_jobs || []);
+  bindChartTooltip();
+  startTrafficPolling();
 }
 
 /* ================= Интерфейсы ================= */
@@ -1739,6 +2039,7 @@ async function render() {
     showLogin();
     return;
   }
+  stopTrafficPolling();
   setChrome(true);
   const path = (location.hash || "#/dashboard").slice(1);
   const page = routes[path] || routes["/dashboard"];
