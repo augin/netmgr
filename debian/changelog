@@ -1,3 +1,12 @@
+netmgr (1.0.14-1) unstable; urgency=medium
+
+  * В разделе «VPN» добавлена кнопка «Загрузить из файла» — импорт
+    готовой конфигурации wg-quick (.conf): файл разбирается на сервере,
+    открывается форма туннеля для проверки, имя интерфейса берётся из
+    имени файла.
+
+ -- augin <augin@users.noreply.github.com>  Thu, 10 Dec 2026 00:45:00 +0300
+
 netmgr (1.0.13-1) unstable; urgency=medium
 
   * Раздел «VPN» с вкладками WireGuard и AWG (AmneziaWG): список туннелей

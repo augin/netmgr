@@ -2007,7 +2007,10 @@ async function renderVPN() {
           <h2>Туннели ${kind === "awg" ? "AmneziaWG" : "WireGuard"}</h2>
           <p>Конфигурации ${kind === "awg" ? "/etc/amnezia/amneziawg" : "/etc/wireguard"} — совместимы с ${kind === "awg" ? "awg-quick" : "wg-quick"}</p>
         </div>
-        <button class="btn btn-primary" id="vpn-add" type="button">Добавить туннель</button>
+        <div class="row">
+          <button class="btn" id="vpn-import" type="button">Загрузить из файла</button>
+          <button class="btn btn-primary" id="vpn-add" type="button">Добавить туннель</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
@@ -2067,6 +2070,7 @@ async function renderVPN() {
   };
 
   $("#vpn-add").addEventListener("click", () => openVpnModal(null, kind));
+  $("#vpn-import").addEventListener("click", () => openVpnImport(kind));
 
   $$("[data-vpn-edit]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2117,9 +2121,57 @@ async function renderVPN() {
   });
 }
 
+// Импорт туннеля из файла конфигурации (wg-quick).
+function openVpnImport(kind) {
+  const body = el(`<div>
+    <p class="muted small">Файл конфигурации в формате wg-quick (секции [Interface] и [Peer]). Имя интерфейса берётся из имени файла — перед сохранением его можно изменить.</p>
+    <div class="import-file">
+      <div class="muted small">Файл конфигурации (.conf)</div>
+      <input id="vpn-file" class="file-input" type="file" accept=".conf,text/plain">
+    </div>
+    <div id="vpn-file-info" class="muted small mt-10"></div>
+  </div>`);
+
+  openModal(`Импорт туннеля ${kind === "awg" ? "AmneziaWG" : "WireGuard"}`, body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Загрузить",
+      primary: true,
+      onClick: async (root) => {
+        const input = $("#vpn-file", root);
+        const file = input.files && input.files[0];
+        if (!file) {
+          toast("Выберите файл конфигурации", "err");
+          return;
+        }
+        let text;
+        try {
+          text = await file.text();
+        } catch (e) {
+          toast("Не удалось прочитать файл", "err");
+          return;
+        }
+        let tun;
+        try {
+          const res = await api(`/api/vpn/${kind}/parse`, { method: "POST", body: { text } });
+          tun = res.tunnel;
+        } catch (err) {
+          toast(err.message, "err");
+          return;
+        }
+        const suggested = file.name.replace(/\.conf$/i, "").trim();
+        if (suggested) tun.id = suggested;
+        closeModal();
+        openVpnModal(tun, kind, true);
+        toast("Файл разобран — проверьте данные и сохраните");
+      },
+    },
+  ]);
+}
+
 // Редактор туннеля WireGuard/AWG.
-function openVpnModal(tun, kind) {
-  const isNew = !tun;
+function openVpnModal(tun, kind, forceNew) {
+  const isNew = forceNew === true ? true : !tun;
   const t = tun || {
     id: "", name: "", address: "", private_key: "", listen_port: "", dns: "", mtu: "",
     peers: [],

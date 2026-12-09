@@ -55,6 +55,38 @@ func (s *Server) handleVPNList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleVPNParse разбирает конфигурацию туннеля из загруженного файла
+// (импорт в формате wg-quick) и возвращает её для проверки перед сохранением.
+func (s *Server) handleVPNParse(w http.ResponseWriter, r *http.Request) {
+	kind, ok := vpnKind(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "неизвестный тип туннеля")
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		writeError(w, http.StatusBadRequest, "файл пуст")
+		return
+	}
+	tun, err := vpn.Parse(req.Text)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if tun.PublicKey == "" && tun.PrivateKey != "" {
+		tun.PublicKey, _ = vpn.PublicFromPrivate(tun.PrivateKey)
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.import",
+		fmt.Sprintf("%s: %s (%d пиров)", vpnKindName(kind), tun.Name, len(tun.Peers)))
+	writeJSON(w, http.StatusOK, map[string]any{"tunnel": tun})
+}
+
 // handleVPNCreate создаёт туннель.
 func (s *Server) handleVPNCreate(w http.ResponseWriter, r *http.Request) {
 	kind, ok := vpnKind(r)
