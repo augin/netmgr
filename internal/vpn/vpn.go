@@ -119,6 +119,28 @@ func List(kind string) ([]Tunnel, error) {
 	return out, nil
 }
 
+// Entry — туннель вместе с его типом.
+type Entry struct {
+	Kind   string
+	Tunnel Tunnel
+}
+
+// ListAll читает туннели всех типов. Каталог, который нельзя прочитать,
+// пропускается: отсутствие WireGuard или AmneziaWG не ошибка.
+func ListAll() []Entry {
+	var out []Entry
+	for _, kind := range []string{KindWireGuard, KindAWG} {
+		tunnels, err := List(kind)
+		if err != nil {
+			continue
+		}
+		for _, t := range tunnels {
+			out = append(out, Entry{Kind: kind, Tunnel: t})
+		}
+	}
+	return out
+}
+
 // Read читает конфигурацию туннеля.
 func Read(kind, id string) (*Tunnel, error) {
 	if !ifaceRe.MatchString(id) {

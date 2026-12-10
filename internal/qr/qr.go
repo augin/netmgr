@@ -510,20 +510,6 @@ func abs(v int) int {
 	return v
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 // SVG возвращает QR-код для текста как SVG-документ.
 // quiet — размер тихой зоны в модулях (обычно 4).
 func SVG(text string, quiet int) ([]byte, error) {

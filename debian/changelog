@@ -1,3 +1,15 @@
+netmgr (1.0.39-1) unstable; urgency=medium
+
+  * Внутренний рефакторинг серверов VPN: api_vpnservers.go разбит на
+    vpn_servers.go (серверы), vpn_clients.go (клиенты), vpn_conf.go
+    (.conf и QR), vpn_ip.go (адреса). Обход обоих типов туннелей
+    сведён к vpn.ListAll.
+  * В разделе «Серверы VPN» действия выполняются единым хелпером act
+    (уведомление об ошибке и перерисовка в одном месте).
+  * Из qr удалены переопределения min/max — в Go 1.24 они встроены.
+
+ -- augin <augin@users.noreply.github.com>  Thu, 10 Dec 2026 23:55:00 +0300
+
 netmgr (1.0.38-1) unstable; urgency=medium
 
   * Тесты HTTP-уровня для серверов и клиентов VPN (настоящий обработчик

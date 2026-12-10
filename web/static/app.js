@@ -2007,6 +2007,18 @@ function openPfModal(pf, names) {
 
 const VPN_KIND_TITLES = { wireguard: "WireGuard", awg: "AmneziaWG" };
 
+// act выполняет действие: успех — сообщение, ошибка — уведомление
+// с текстом сервера; в обоих случаях страница перерисовывается.
+async function act(fn, okMsg) {
+  try {
+    await fn();
+    if (okMsg) toast(okMsg);
+  } catch (err) {
+    toast(err.message, "err");
+  }
+  render();
+}
+
 // Иконки действий клиента.
 const SVG_QR = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="5.5" height="5.5" rx="1"/><rect x="11.5" y="3" width="5.5" height="5.5" rx="1"/><rect x="3" y="11.5" width="5.5" height="5.5" rx="1"/><path d="M11.5 11.5h2.2v2.2h-2.2zM14.8 14.8h2.2v2.2h-2.2zM11.5 14.8h2.2v2.2h-2.2zM14.8 11.5h2.2v2.2h-2.2z" fill="currentColor" stroke="none"/></svg>';
 const SVG_COPY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg>';
@@ -2320,37 +2332,17 @@ async function renderVPNServers() {
   if (!active) return;
 
   const srvURL = `/api/vpn-servers/${active.kind}/${encodeURIComponent(active.id)}`;
-  const put = async (payload, okMsg) => {
-    try {
-      await api(srvURL, { method: "PUT", body: payload });
-      if (okMsg) toast(okMsg);
-    } catch (err) {
-      toast(err.message, "err");
-    }
-    render();
-  };
+  const put = (payload, okMsg) => act(() => api(srvURL, { method: "PUT", body: payload }), okMsg);
 
-  bind("vpnsrv-toggle", "change", async (e) => {
-    try {
-      await api(`/api/vpn/${active.kind}/${encodeURIComponent(active.id)}/${e.target.checked ? "up" : "down"}`,
-        { method: "POST", body: {} });
-      toast(e.target.checked ? "Сервер запущен" : "Сервер остановлен");
-    } catch (err) {
-      toast(err.message, "err");
-    }
-    render();
-  });
+  const vpnURL = `/api/vpn/${active.kind}/${encodeURIComponent(active.id)}`;
+  bind("vpnsrv-toggle", "change", (e) => act(
+    () => api(`${vpnURL}/${e.target.checked ? "up" : "down"}`, { method: "POST", body: {} }),
+    e.target.checked ? "Сервер запущен" : "Сервер остановлен"));
 
-  bind("vpnsrv-restart", "click", async () => {
-    try {
-      await api(`/api/vpn/${active.kind}/${encodeURIComponent(active.id)}/down`, { method: "POST", body: {} });
-      await api(`/api/vpn/${active.kind}/${encodeURIComponent(active.id)}/up`, { method: "POST", body: {} });
-      toast("Сервер перезапущен");
-    } catch (err) {
-      toast(err.message, "err");
-    }
-    render();
-  });
+  bind("vpnsrv-restart", "click", () => act(async () => {
+    await api(`${vpnURL}/down`, { method: "POST", body: {} });
+    await api(`${vpnURL}/up`, { method: "POST", body: {} });
+  }, "Сервер перезапущен"));
 
   bind("vpnsrv-settings", "click", () => openVpnServerSettings(active));
   bind("vpnsrv-obf", "click", () => openVpnObfuscation(active));
@@ -2358,16 +2350,10 @@ async function renderVPNServers() {
   bind("vpnsrv-del", "click", () => {
     confirmDialog("Удаление сервера",
       `Удалить сервер «${active.name}» (${active.id}) вместе со всеми клиентами? Конфигурация будет удалена безвозвратно.`,
-      async () => {
-        try {
-          await api(`/api/vpn/${active.kind}/${encodeURIComponent(active.id)}`, { method: "DELETE" });
-          state.vpnServerTab = null;
-          toast("Сервер удалён");
-        } catch (err) {
-          toast(err.message, "err");
-        }
-        render();
-      });
+      () => act(async () => {
+        await api(vpnURL, { method: "DELETE" });
+        state.vpnServerTab = null;
+      }, "Сервер удалён"));
   });
 
   // Настройки доступа: режим NAT.
@@ -2438,15 +2424,8 @@ async function renderVPNServers() {
   });
 
   const findClient = (seg) => (active.clients || []).find((c) => c.seg === seg);
-  const putClient = async (c, body, okMsg) => {
-    try {
-      await api(`${srvURL}/clients/${encodeURIComponent(c.seg)}`, { method: "PUT", body });
-      if (okMsg) toast(okMsg);
-    } catch (err) {
-      toast(err.message, "err");
-    }
-    render();
-  };
+  const putClient = (c, body, okMsg) => act(
+    () => api(`${srvURL}/clients/${encodeURIComponent(c.seg)}`, { method: "PUT", body }), okMsg);
 
   // Копирование IP.
   $$("[data-copy-ip]").forEach((btn) => {
@@ -2544,15 +2523,9 @@ async function renderVPNServers() {
       if (!c) return;
       confirmDialog("Удаление клиента",
         `Удалить клиента «${c.name}» (${c.ip || "без адреса"}) из сервера «${active.name}»?`,
-        async () => {
-          try {
-            await api(`${srvURL}/clients/${encodeURIComponent(c.seg)}`, { method: "DELETE" });
-            toast("Клиент удалён");
-          } catch (err) {
-            toast(err.message, "err");
-          }
-          render();
-        });
+        () => act(
+          () => api(`${srvURL}/clients/${encodeURIComponent(c.seg)}`, { method: "DELETE" }),
+          "Клиент удалён"));
     });
   });
 }

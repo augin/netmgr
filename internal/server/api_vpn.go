@@ -23,14 +23,8 @@ var vpnStandardRe = regexp.MustCompile(`^(wg|awg)[0-9]+$`)
 // должны засорять общий список интерфейсов.
 func vpnInterfaceNames(ifaces []netif.Interface) []string {
 	names := make(map[string]bool)
-	for _, kind := range []string{vpn.KindWireGuard, vpn.KindAWG} {
-		tunnels, err := vpn.List(kind)
-		if err != nil {
-			continue
-		}
-		for _, t := range tunnels {
-			names[t.ID] = true
-		}
+	for _, e := range vpn.ListAll() {
+		names[e.Tunnel.ID] = true
 	}
 	for _, iface := range ifaces {
 		if vpnStandardRe.MatchString(iface.Name) {
