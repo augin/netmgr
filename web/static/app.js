@@ -1953,15 +1953,18 @@ function openPfModal(pf, names) {
 
 /* ================= Маршрутизация и NAT ================= */
 
-// «Маршрутизация и NAT» → вкладка «Маршруты»: статические маршруты.
+// «Маршрутизация и NAT» → вкладка «Маршруты»: статические маршруты
+// и живая таблица маршрутизации ядра.
 async function renderStaticRoutes() {
-  const [data, ifacesData] = await Promise.all([
+  const [data, ifacesData, live] = await Promise.all([
     api("/api/static-routes"),
     api("/api/interfaces"),
+    api("/api/routing-table"),
   ]);
   state.labels = collectLabels(ifacesData.interfaces, ifacesData.labels);
   const names = ifacesData.interfaces.map((i) => i.name).filter((n) => n !== "lo");
   const routes = data.routes || [];
+  const liveRoutes = live.routes || [];
 
   $("#view").innerHTML = `
     ${routingTabs()}
@@ -2007,8 +2010,26 @@ async function renderStaticRoutes() {
     </div>
 
     <div class="panel">
-      <div class="panel-head"><div><h2>Фактические маршруты системы</h2><p>Полная таблица маршрутизации — на странице «Мониторинг»</p></div></div>
-      <div class="muted">Управляемые маршруты помечаются в таблице ядра обычным порядком; при выключении маршрута через тумблер он удаляется из системы.</div>
+      <div class="panel-head">
+        <div><h2>Маршруты</h2><p>Таблица маршрутизации IPv4 и IPv6 — что реально действует в системе</p></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Назначение</th><th>Шлюз</th><th>Устройство</th><th>Источник</th><th>Протокол</th><th>Метрика</th></tr></thead>
+          <tbody>
+            ${liveRoutes.length ? liveRoutes.map((r) => `
+              <tr>
+                <td class="mono">${esc(r.dst || "default")}</td>
+                <td class="mono">${esc(r.gateway || "—")}</td>
+                <td class="mono">${esc(r.dev || "—")}</td>
+                <td class="mono">${esc(r.prefsrc || "—")}</td>
+                <td>${esc(r.protocol || "—")}</td>
+                <td>${r.metric || 0}</td>
+              </tr>`).join("") : '<tr><td colspan="6" class="muted">Маршрутов нет</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+      <div class="muted">Статические маршруты из списка выше появляются в этой таблице после применения; выключенный тумблером маршрут сразу удаляется из системы.</div>
     </div>`;
 
   mountJobNotice();

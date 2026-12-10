@@ -269,6 +269,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/addons/{id}/install", authed(s.handleAddonInstall))
 	mux.Handle("POST /api/addons/{id}/remove", authed(s.handleAddonRemove))
 	mux.Handle("GET /api/static-routes", authed(s.handleStaticRoutes))
+	mux.Handle("GET /api/routing-table", authed(s.handleRoutingTable))
 	mux.Handle("POST /api/static-routes", authed(s.handleStaticRouteCreate))
 	mux.Handle("PUT /api/static-routes/{id}", authed(s.handleStaticRouteUpdate))
 	mux.Handle("DELETE /api/static-routes/{id}", authed(s.handleStaticRouteDelete))

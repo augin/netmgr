@@ -304,6 +304,17 @@ func (s *Server) loadConfigFile() (*netif.File, error) {
 	return netif.Parse(data)
 }
 
+// handleRoutingTable возвращает живую таблицу маршрутизации ядра
+// (IPv4 и IPv6) — карточка «Маршруты» на вкладке маршрутизации.
+func (s *Server) handleRoutingTable(w http.ResponseWriter, r *http.Request) {
+	routes, err := s.live.Routes()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"routes": routes})
+}
+
 func (s *Server) handleInterfaces(w http.ResponseWriter, r *http.Request) {
 	file, err := s.loadConfigFile()
 	if err != nil {
