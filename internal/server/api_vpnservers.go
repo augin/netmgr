@@ -426,7 +426,7 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 		MTU          int                `json:"mtu"`
 		EndpointHost string             `json:"endpoint_host"`
 		NatMode      string             `json:"nat_mode"`
-		LANAccess    []string           `json:"lan_access"`
+		LANAccess    *[]string          `json:"lan_access"` // nil — не передано, [] — очистить
 		Amnezia      *vpn.AmneziaParams `json:"amnezia"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -445,10 +445,12 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "недопустимый режим NAT: "+natMode)
 		return
 	}
+	// Пустой список («убрали последний сегмент») — очистка, а не
+	// «поле не передано»: отличаем по указателю.
 	lan := []string(nil)
 	if req.LANAccess != nil {
 		seen := map[string]bool{}
-		for _, sub := range req.LANAccess {
+		for _, sub := range *req.LANAccess {
 			_, ipnet, err := net.ParseCIDR(strings.TrimSpace(sub))
 			if err != nil || ipnet.IP.To4() == nil {
 				writeError(w, http.StatusBadRequest, "некорректная подсеть LAN: "+sub)
@@ -494,8 +496,8 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 		meta.NatMode = natMode
 		meta.Nat = false // устаревшее поле гасим
 	}
-	if lan != nil {
-		meta.LANAccess = lan
+	if req.LANAccess != nil {
+		meta.LANAccess = lan // nil — очистка списка
 	}
 	s.cfg.VPNServers[key] = meta
 	if err := s.saveConfig(); err != nil {
