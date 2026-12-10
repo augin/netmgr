@@ -329,27 +329,39 @@ func (s *Server) handleVPNServersList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// wanIP — внешний адрес NAT-интерфейса (для подсказки «показать»).
+// wanIP — внешний IPv4 сервера: адрес интерфейса маршрута по умолчанию,
+// а если его нет — адрес первого интерфейса общего NAT. Не зависит от
+// того, включён ли общий NAT.
 func (s *Server) wanIP() string {
-	st := s.currentState()
-	if !st.NATEnabled || len(st.NATInterfaces) == 0 {
-		return ""
-	}
 	ifaces, err := s.live.Interfaces(nil)
 	if err != nil {
 		return ""
 	}
-	for _, iface := range ifaces {
-		if iface.Name != st.NATInterfaces[0] {
-			continue
-		}
-		for _, a := range iface.Addresses {
-			ip := a
-			if idx := strings.Index(ip, "/"); idx >= 0 {
-				ip = ip[:idx]
+	devs := []string{}
+	if routes, err := s.live.Routes(); err == nil {
+		for _, rt := range routes {
+			if (rt.Dst == "default" || rt.Dst == "") && rt.Dev != "" {
+				devs = append(devs, rt.Dev)
+				break
 			}
-			if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() != nil {
-				return ip
+		}
+	}
+	if st := s.currentState(); st.NATEnabled && len(st.NATInterfaces) > 0 {
+		devs = append(devs, st.NATInterfaces[0])
+	}
+	for _, dev := range devs {
+		for _, iface := range ifaces {
+			if iface.Name != dev {
+				continue
+			}
+			for _, a := range iface.Addresses {
+				ip := a
+				if idx := strings.Index(ip, "/"); idx >= 0 {
+					ip = ip[:idx]
+				}
+				if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() != nil {
+					return ip
+				}
 			}
 		}
 	}

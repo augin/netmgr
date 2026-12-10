@@ -192,8 +192,18 @@ func (s *Server) handleVPNDelete(w http.ResponseWriter, r *http.Request) {
 	key := config.VPNServerKey(kind, id)
 	if _, ok := s.cfg.VPNServers[key]; ok {
 		delete(s.cfg.VPNServers, key)
-		_ = s.saveConfig()
-		_ = s.syncVPNAccess()
+		if err := s.saveConfig(); err != nil {
+			s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.delete.failed", err.Error())
+			writeError(w, http.StatusInternalServerError,
+				"сервер удалён, но метаданные не сохранены: "+err.Error())
+			return
+		}
+		if err := s.syncVPNAccess(); err != nil {
+			s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.delete.failed", err.Error())
+			writeError(w, http.StatusInternalServerError,
+				"сервер удалён, но правила доступа не обновлены: "+err.Error())
+			return
+		}
 	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.delete",
 		fmt.Sprintf("%s: %s", vpnKindName(kind), id))

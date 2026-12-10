@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -157,7 +158,9 @@ func (s *Server) issueACME(domains []string) (*tlscert.Info, error) {
 
 	s.cfg.ACME.LastIssue = time.Now().Format(time.RFC3339)
 	s.cfg.ACME.LastError = ""
-	_ = s.saveConfig()
+	if err := s.saveConfig(); err != nil {
+		log.Printf("сохранение состояния ACME: %v", err)
+	}
 
 	if s.cfg.TLSMode == config.TLSModeACME {
 		if err := s.reloader.Load(ac.CertFile, ac.KeyFile); err != nil {
@@ -171,7 +174,9 @@ func (s *Server) issueACME(domains []string) (*tlscert.Info, error) {
 
 func (s *Server) noteACMEError(err error) {
 	s.cfg.ACME.LastError = fmt.Sprintf("%s: %v", time.Now().Format("02.01.2006 15:04"), err)
-	_ = s.saveConfig()
+	if serr := s.saveConfig(); serr != nil {
+		log.Printf("сохранение состояния ACME: %v", serr)
+	}
 	s.audit.Log("system", "-", "acme.error", err.Error())
 }
 
