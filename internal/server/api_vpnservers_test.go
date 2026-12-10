@@ -25,7 +25,7 @@ func TestV4Subnet(t *testing.T) {
 
 func TestNextClientIP(t *testing.T) {
 	tun := &vpn.Tunnel{Address: "192.0.2.1/29"} // хосты .1—.6
-	ip, err := nextClientIP(tun)
+	ip, err := nextClientIP(tun, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestNextClientIP(t *testing.T) {
 		{AllowedIPs: "192.0.2.2/32"},
 		{AllowedIPs: "192.0.2.3/32, 198.51.100.0/24"},
 	}
-	ip, err = nextClientIP(tun)
+	ip, err = nextClientIP(tun, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestNextClientIP(t *testing.T) {
 	for _, last := range []string{"192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.6"} {
 		tun.Peers = append(tun.Peers, vpn.Peer{AllowedIPs: last + "/32"})
 	}
-	if _, err := nextClientIP(tun); err == nil {
+	if _, err := nextClientIP(tun, nil); err == nil {
 		t.Error("ожидалась ошибка «нет свободных адресов»")
 	}
 }

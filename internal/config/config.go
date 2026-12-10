@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"netmgr/internal/auth"
+	"netmgr/internal/vpn"
 )
 
 const (
@@ -21,21 +22,47 @@ const (
 )
 
 // VPNClientMeta — служебные данные клиента сервера VPN:
-// имя для списка и приватный ключ для экспорта .conf клиента.
+// имя для списка, приватный ключ для экспорта .conf и состояние
+// включённости (выключенный пир хранится в парковке — Peer).
 type VPNClientMeta struct {
-	Name       string `json:"name,omitempty"`
-	PrivateKey string `json:"private_key,omitempty"`
+	Name       string    `json:"name,omitempty"`
+	PrivateKey string    `json:"private_key,omitempty"`
+	Disabled   bool      `json:"disabled,omitempty"`
+	Peer       *vpn.Peer `json:"peer,omitempty"` // пир в парковке при Disabled
 }
+
+// Режимы NAT сервера VPN.
+const (
+	VPNNATModeFull     = "full"     // весь трафик клиентов
+	VPNNATModeInternet = "internet" // только до публичных адресов
+	VPNNATModeNone     = "none"     // без NAT
+)
 
 // VPNServerMeta — служебные данные сервера VPN (хранятся вне .conf,
 // сам конфигурационный файл остаётся в нативном формате wg-quick).
 type VPNServerMeta struct {
 	// EndpointHost — хост для подключения в .conf клиентов (без порта).
 	EndpointHost string `json:"endpoint_host,omitempty"`
-	// NAT — доступ клиентов этого сервера в интернет через NAT роутера.
-	NAT bool `json:"nat,omitempty"`
+	// NatMode — режим NAT: full | internet | none.
+	NatMode string `json:"nat_mode,omitempty"`
+	// Nat — устаревшее булево поле (миграция в NatMode).
+	Nat bool `json:"nat,omitempty"`
+	// LANAccess — подсети LAN, доступные клиентам этого сервера.
+	LANAccess []string `json:"lan_access,omitempty"`
 	// Clients — метки клиентов, ключ — публичный ключ клиента.
 	Clients map[string]VPNClientMeta `json:"clients,omitempty"`
+}
+
+// NATModeValue возвращает режим NAT с миграцией старого bool-поля.
+func (m VPNServerMeta) NATModeValue() string {
+	switch m.NatMode {
+	case VPNNATModeFull, VPNNATModeInternet, VPNNATModeNone:
+		return m.NatMode
+	}
+	if m.Nat {
+		return VPNNATModeFull
+	}
+	return VPNNATModeNone
 }
 
 // VPNServerKey — ключ метаданных сервера в конфигурации ("kind:id").

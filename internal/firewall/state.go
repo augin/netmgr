@@ -46,6 +46,17 @@ type State struct {
 	// VPNNAT — подсети клиентов серверов VPN с включённым NAT:
 	// трафик этих подсетей маскарадится независимо от общего NAT.
 	VPNNAT []string `json:"vpn_nat,omitempty"`
+	// VPNNATInternet — подсети с режимом NAT «Интернет»: маскарад
+	// только до публичных адресов (без сетей RFC1918 и служебных).
+	VPNNATInternet []string `json:"vpn_nat_internet,omitempty"`
+	// VPNLAN — доступ клиентов серверов VPN к сегментам LAN.
+	VPNLAN []VPNLANRule `json:"vpn_lan,omitempty"`
+}
+
+// VPNLANRule — разрешённый трафик клиента сервера VPN в один сегмент LAN.
+type VPNLANRule struct {
+	Iface  string `json:"iface"`  // интерфейс сервера VPN
+	Subnet string `json:"subnet"` // подсеть назначения
 }
 
 var ifNameRe = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)

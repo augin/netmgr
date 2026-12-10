@@ -19,6 +19,12 @@ type Engine struct {
 
 const defaultTable = "netmgr"
 
+// privateNetSet — служебные сети для режима NAT «Интернет»:
+// трафик до них маскарадом не проходит.
+const privateNetSet = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, " +
+	"169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, " +
+	"198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }"
+
 // RenderState собирает правила nftables по состоянию.
 func RenderState(st *State) string {
 	table := defaultTable
@@ -37,6 +43,10 @@ func RenderState(st *State) string {
 	// NAT для клиентов серверов VPN (включается на сервере VPN).
 	for _, subnet := range st.VPNNAT {
 		fmt.Fprintf(&b, "\t\tip saddr %s masquerade comment \"netmgr:nat-vpn\"\n", subnet)
+	}
+	for _, subnet := range st.VPNNATInternet {
+		fmt.Fprintf(&b, "\t\tip saddr %s ip daddr != %s masquerade comment \"netmgr:nat-vpn-net\"\n",
+			subnet, privateNetSet)
 	}
 	b.WriteString("\t}\n")
 
@@ -86,6 +96,12 @@ func RenderState(st *State) string {
 		if line := renderFilterRule(r); line != "" {
 			b.WriteString(line)
 		}
+	}
+	// Доступ клиентов серверов VPN к сегментам LAN (после правил
+	// пользователя — явный запрет администратора имеет приоритет).
+	for _, l := range st.VPNLAN {
+		fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s accept comment \"netmgr:vpn-lan\"\n",
+			l.Iface, l.Subnet)
 	}
 	b.WriteString("\t}\n")
 
@@ -371,6 +387,19 @@ func (s *State) NATEnabledCheck() error {
 	for _, subnet := range s.VPNNAT {
 		if _, _, err := net.ParseCIDR(subnet); err != nil {
 			return fmt.Errorf("некорректная подсеть NAT VPN: %q", subnet)
+		}
+	}
+	for _, subnet := range s.VPNNATInternet {
+		if _, _, err := net.ParseCIDR(subnet); err != nil {
+			return fmt.Errorf("некорректная подсеть NAT VPN (интернет): %q", subnet)
+		}
+	}
+	for _, l := range s.VPNLAN {
+		if !ifNameRe.MatchString(l.Iface) {
+			return fmt.Errorf("недопустимое имя интерфейса VPN: %q", l.Iface)
+		}
+		if _, _, err := net.ParseCIDR(l.Subnet); err != nil {
+			return fmt.Errorf("некорректная подсеть доступа LAN: %q", l.Subnet)
 		}
 	}
 	return nil

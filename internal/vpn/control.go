@@ -2,7 +2,9 @@ package vpn
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -123,6 +125,36 @@ func Down(kind, id string) (string, error) {
 	}
 	_ = exec.Command("systemctl", "disable", unitName(kind, id)).Run()
 	return out, nil
+}
+
+// ApplyLive применяет текущий конфигурационный файл к уже поднятому
+// интерфейсу без его перезапуска (wg-quick strip + wg syncconf):
+// редактирование пиров не рвёт соединения остальных клиентов.
+func ApplyLive(kind, id string) error {
+	quick, tool := Binaries(kind)
+	if !ifaceRe.MatchString(id) {
+		return fmt.Errorf("недопустимое имя интерфейса %q", id)
+	}
+	strip := exec.Command(quick, "strip", filepath.Join(Dir(kind), id+".conf"))
+	out, err := strip.Output()
+	if err != nil {
+		return fmt.Errorf("wg-quick strip: %w", err)
+	}
+	tmp, err := os.CreateTemp("", "netmgr-wg-*.conf")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.WriteFile(tmp.Name(), out, 0600); err != nil {
+		return err
+	}
+	if out, err := exec.Command(tool, "syncconf", id, tmp.Name()).CombinedOutput(); err != nil {
+		return fmt.Errorf("syncconf %s: %s", id, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // EnabledAtBoot сообщает, включён ли туннель при загрузке системы.

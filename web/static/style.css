@@ -754,3 +754,94 @@ th.col-switch { width: 42px; }
   background: var(--card); color: var(--text); font-size: 13.5px;
 }
 .peer-search:focus { outline: none; border-color: var(--accent); }
+
+/* ---------- серверы VPN: элементы управления ---------- */
+.setting-row {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 16px; padding: 10px 0; flex-wrap: wrap;
+}
+.setting-row + .setting-row { border-top: 1px dashed var(--border); }
+.setting-copy { flex: 1; min-width: 240px; }
+.setting-title { font-weight: 600; font-size: 14px; display: block; }
+.setting-description { color: var(--text-dim); font-size: 12.5px; display: block; margin-top: 2px; }
+.setting-control { flex: none; }
+
+.link-btn {
+  border: none; background: none; padding: 0; cursor: pointer;
+  color: var(--accent); font-size: 12.5px; text-decoration: underline;
+}
+.link-btn:disabled { color: var(--text-dim); text-decoration: none; cursor: default; }
+
+/* Сегментированный переключатель (Полный / Интернет / Без NAT). */
+.seg {
+  display: inline-flex; border: 1px solid var(--border-strong);
+  border-radius: 9px; overflow: hidden; background: var(--card);
+}
+.seg button {
+  border: none; background: none; padding: 7px 14px; font-size: 13.5px;
+  font-weight: 600; color: var(--text-dim); cursor: pointer;
+}
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button:hover { color: var(--text); background: var(--bg); }
+.seg button.active { background: var(--accent); color: #fff; }
+
+/* Чипы сегментов LAN. */
+.chips-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 8px 4px 10px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 13px; font-weight: 600;
+}
+.chip-x {
+  border: none; background: none; cursor: pointer;
+  color: inherit; font-size: 15px; line-height: 1; padding: 0 2px;
+}
+.chip-add {
+  height: 28px; padding: 0 8px; border: 1px dashed var(--border-strong);
+  border-radius: 999px; background: none; color: var(--text-dim);
+  font-size: 13px; cursor: pointer;
+}
+.chip-add:disabled { opacity: 0.5; cursor: default; }
+
+.endpoint-control { display: flex; gap: 8px; align-items: flex-start; }
+.endpoint-control input {
+  height: 34px; padding: 0 10px; width: 220px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--card); color: var(--text); font-size: 13.5px;
+}
+.endpoint-control input:focus { outline: none; border-color: var(--accent); }
+
+/* Иконки действий клиента. */
+.icon-actions { display: flex; gap: 4px; }
+.btn-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--card);
+  color: var(--text-dim); cursor: pointer;
+}
+.btn-icon:hover { color: var(--text); border-color: var(--border-strong); background: var(--bg); }
+.btn-icon:disabled { opacity: 0.4; cursor: default; }
+.btn-icon svg { width: 16px; height: 16px; }
+.btn-icon-danger:hover { color: var(--err); border-color: var(--err); }
+
+.name-cell { display: flex; align-items: center; gap: 8px; }
+.cell-copy {
+  border: none; background: none; padding: 2px 4px; border-radius: 6px;
+  color: var(--text); font-size: 13px; cursor: pointer;
+}
+.cell-copy:hover { background: var(--accent-soft); color: var(--accent); }
+
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable:hover { color: var(--accent); }
+.sort-ind { color: var(--text-dim); font-size: 11px; }
+
+/* Маленький тумблер в таблице клиентов. */
+.switch.sm { width: 32px; height: 18px; }
+.switch.sm .slider { width: 32px; height: 18px; }
+.switch.sm .slider::before { width: 14px; height: 14px; top: 2px; }
+.switch.sm input:checked + .slider::before { transform: translateX(14px); }
+
+/* QR-код в модальном окне. */
+.qr-box { text-align: center; }
+.qr-box svg { width: 260px; height: 260px; image-rendering: pixelated; margin: 0 auto 12px; display: block; }

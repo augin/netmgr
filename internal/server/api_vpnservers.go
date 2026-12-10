@@ -1,8 +1,8 @@
 package server
 
 // Серверы VPN: конфигурации WireGuard/AmneziaWG с ListenPort —
-// настройки доступа (NAT, Endpoint клиентов) и управление клиентами
-// (пирами) с экспортом .conf.
+// настройки доступа (режимы NAT, Endpoint клиентов, доступ в LAN),
+// управление клиентами (пирами) с экспортом .conf и QR-кодом.
 
 import (
 	"encoding/base64"
@@ -16,6 +16,8 @@ import (
 
 	"netmgr/internal/auth"
 	"netmgr/internal/config"
+	"netmgr/internal/firewall"
+	"netmgr/internal/qr"
 	"netmgr/internal/vpn"
 )
 
@@ -32,6 +34,7 @@ type vpnClientView struct {
 	AllowedIPs    string `json:"allowed_ips"`
 	Endpoint      string `json:"endpoint"`
 	Online        bool   `json:"online"`
+	Disabled      bool   `json:"disabled"`
 	LastHandshake int64  `json:"last_handshake"`
 	Rx            uint64 `json:"rx"`
 	Tx            uint64 `json:"tx"`
@@ -40,21 +43,23 @@ type vpnClientView struct {
 
 // vpnServerView — сервер VPN в ответе API.
 type vpnServerView struct {
-	Kind         string          `json:"kind"`
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	Up           bool            `json:"up"`
-	Boot         bool            `json:"boot"`
-	Address      string          `json:"address"`
-	ListenPort   int             `json:"listen_port"`
-	MTU          int             `json:"mtu"`
-	EndpointHost string          `json:"endpoint_host"`
-	NAT          bool            `json:"nat"`
-	Rx           uint64          `json:"rx"`
-	Tx           uint64          `json:"tx"`
-	Online       int             `json:"online"`
-	Clients      []vpnClientView `json:"clients"`
-	Message      string          `json:"message,omitempty"`
+	Kind         string             `json:"kind"`
+	ID           string             `json:"id"`
+	Name         string             `json:"name"`
+	Up           bool               `json:"up"`
+	Boot         bool               `json:"boot"`
+	Address      string             `json:"address"`
+	ListenPort   int                `json:"listen_port"`
+	MTU          int                `json:"mtu"`
+	EndpointHost string             `json:"endpoint_host"`
+	NatMode      string             `json:"nat_mode"`
+	LANAccess    []string           `json:"lan_access"`
+	Amnezia      *vpn.AmneziaParams `json:"amnezia,omitempty"`
+	Rx           uint64             `json:"rx"`
+	Tx           uint64             `json:"tx"`
+	Online       int                `json:"online"`
+	Clients      []vpnClientView    `json:"clients"`
+	Message      string             `json:"message,omitempty"`
 }
 
 func validVPNKind(kind string) bool {
@@ -135,8 +140,9 @@ func serverUsedIPs(t *vpn.Tunnel) map[string]bool {
 }
 
 // nextClientIP выбирает первый свободный адрес в подсети сервера
-// (без сетевого и широковещательного).
-func nextClientIP(t *vpn.Tunnel) (string, error) {
+// (без сетевого и широковещательного). extraUsed — доп. занятые адреса
+// (например, у клиентов в парковке).
+func nextClientIP(t *vpn.Tunnel, extraUsed map[string]bool) (string, error) {
 	_, ipnet, err := parseServerNet(t.Address)
 	if err != nil {
 		return "", err
@@ -147,6 +153,9 @@ func nextClientIP(t *vpn.Tunnel) (string, error) {
 		return "", fmt.Errorf("подсеть сервера слишком мала")
 	}
 	used := serverUsedIPs(t)
+	for ip := range extraUsed {
+		used[ip] = true
+	}
 	cur := append(net.IP(nil), ipnet.IP.To4()...)
 	for i := 1; i < total-1; i++ {
 		incIP(cur)
@@ -165,6 +174,19 @@ func incIP(ip net.IP) {
 			return
 		}
 	}
+}
+
+// parkedIPs — адреса клиентов в парковке (выключенные).
+func (s *Server) parkedIPs(kind, id string) map[string]bool {
+	out := map[string]bool{}
+	for _, mc := range s.vpnServerMeta(kind, id).Clients {
+		if mc.Disabled && mc.Peer != nil {
+			if ip := firstIP(mc.Peer.AllowedIPs); ip != "" {
+				out[ip] = true
+			}
+		}
+	}
+	return out
 }
 
 // vpnServerMeta возвращает метаданные сервера (читаемую копию).
@@ -186,6 +208,13 @@ func (s *Server) setVPNClientMeta(kind, id, pub string, mc config.VPNClientMeta)
 	s.cfg.VPNServers[key] = meta
 }
 
+// applyLiveIfUp применяет конфиг к поднятому интерфейсу без перезапуска.
+func (s *Server) applyLiveIfUp(kind, id string) {
+	if vpn.Status(kind, id).Up {
+		_ = vpn.ApplyLive(kind, id)
+	}
+}
+
 // buildServerView собирает ответ по серверу: конфиг + состояние + клиенты.
 func (s *Server) buildServerView(kind string, t *vpn.Tunnel) vpnServerView {
 	meta := s.vpnServerMeta(kind, t.ID)
@@ -205,11 +234,16 @@ func (s *Server) buildServerView(kind string, t *vpn.Tunnel) vpnServerView {
 		ListenPort:   t.ListenPort,
 		MTU:          t.MTU,
 		EndpointHost: meta.EndpointHost,
-		NAT:          meta.NAT,
+		NatMode:      meta.NATModeValue(),
+		LANAccess:    append([]string{}, meta.LANAccess...),
+		Amnezia:      t.Amnezia,
 		Clients:      []vpnClientView{},
 	}
 	if view.Name == "" {
 		view.Name = t.ID
+	}
+	if view.LANAccess == nil {
+		view.LANAccess = []string{}
 	}
 	now := time.Now().Unix()
 	for _, p := range t.Peers {
@@ -236,6 +270,26 @@ func (s *Server) buildServerView(kind string, t *vpn.Tunnel) vpnServerView {
 		view.Tx += ps.Tx
 		if c.Online {
 			view.Online++
+		}
+		view.Clients = append(view.Clients, c)
+	}
+	// Клиенты в парковке (выключенные) — без состояния и трафика.
+	for pub, m := range meta.Clients {
+		if !m.Disabled || m.Peer == nil {
+			continue
+		}
+		c := vpnClientView{
+			PublicKey:  pub,
+			Seg:        clientSeg(pub),
+			Name:       m.Name,
+			IP:         firstIP(m.Peer.AllowedIPs),
+			AllowedIPs: m.Peer.AllowedIPs,
+			Endpoint:   m.Peer.Endpoint,
+			Disabled:   true,
+			HasConf:    m.PrivateKey != "",
+		}
+		if c.Name == "" {
+			c.Name = shortKey(pub)
 		}
 		view.Clients = append(view.Clients, c)
 	}
@@ -268,7 +322,38 @@ func (s *Server) handleVPNServersList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"servers": servers, "warnings": warnings})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"servers":  servers,
+		"warnings": warnings,
+		"wan_ip":   s.wanIP(),
+	})
+}
+
+// wanIP — внешний адрес NAT-интерфейса (для подсказки «показать»).
+func (s *Server) wanIP() string {
+	st := s.currentState()
+	if !st.NATEnabled || len(st.NATInterfaces) == 0 {
+		return ""
+	}
+	ifaces, err := s.live.Interfaces(nil)
+	if err != nil {
+		return ""
+	}
+	for _, iface := range ifaces {
+		if iface.Name != st.NATInterfaces[0] {
+			continue
+		}
+		for _, a := range iface.Addresses {
+			ip := a
+			if idx := strings.Index(ip, "/"); idx >= 0 {
+				ip = ip[:idx]
+			}
+			if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() != nil {
+				return ip
+			}
+		}
+	}
+	return ""
 }
 
 // handleVPNServerCreate — создание сервера VPN (новый конфиг с ListenPort).
@@ -325,8 +410,8 @@ func (s *Server) handleVPNServerCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"server": s.buildServerView(req.Kind, t)})
 }
 
-// handleVPNServerUpdate — настройки сервера: конфигурация и настройки
-// доступа (Endpoint клиентов, NAT).
+// handleVPNServerUpdate — настройки сервера: конфигурация, настройки
+// доступа (Endpoint, режим NAT, доступ в LAN) и параметры обфускации.
 func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	id := r.PathValue("id")
@@ -335,12 +420,14 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name         string `json:"name"`
-		Address      string `json:"address"`
-		ListenPort   int    `json:"listen_port"`
-		MTU          int    `json:"mtu"`
-		EndpointHost string `json:"endpoint_host"`
-		NAT          bool   `json:"nat"`
+		Name         string             `json:"name"`
+		Address      string             `json:"address"`
+		ListenPort   int                `json:"listen_port"`
+		MTU          int                `json:"mtu"`
+		EndpointHost string             `json:"endpoint_host"`
+		NatMode      string             `json:"nat_mode"`
+		LANAccess    []string           `json:"lan_access"`
+		Amnezia      *vpn.AmneziaParams `json:"amnezia"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -350,6 +437,28 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 	if strings.ContainsAny(host, " \t\n\r") {
 		writeError(w, http.StatusBadRequest, "хост не должен содержать пробелов")
 		return
+	}
+	natMode := req.NatMode
+	switch natMode {
+	case "", config.VPNNATModeFull, config.VPNNATModeInternet, config.VPNNATModeNone:
+	default:
+		writeError(w, http.StatusBadRequest, "недопустимый режим NAT: "+natMode)
+		return
+	}
+	lan := []string(nil)
+	if req.LANAccess != nil {
+		seen := map[string]bool{}
+		for _, sub := range req.LANAccess {
+			_, ipnet, err := net.ParseCIDR(strings.TrimSpace(sub))
+			if err != nil || ipnet.IP.To4() == nil {
+				writeError(w, http.StatusBadRequest, "некорректная подсеть LAN: "+sub)
+				return
+			}
+			if !seen[ipnet.String()] {
+				seen[ipnet.String()] = true
+				lan = append(lan, ipnet.String())
+			}
+		}
 	}
 	t, err := vpn.Read(kind, id)
 	if err != nil {
@@ -363,6 +472,13 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 	t.Address = strings.TrimSpace(req.Address)
 	t.ListenPort = req.ListenPort
 	t.MTU = req.MTU
+	if req.Amnezia != nil {
+		if kind != vpn.KindAWG {
+			writeError(w, http.StatusBadRequest, "обфускация — только для AmneziaWG")
+			return
+		}
+		t.Amnezia = req.Amnezia
+	}
 	if err := t.Save(kind); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -374,25 +490,36 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := s.cfg.VPNServers[key]
 	meta.EndpointHost = host
-	meta.NAT = req.NAT
+	if natMode != "" {
+		meta.NatMode = natMode
+		meta.Nat = false // устаревшее поле гасим
+	}
+	if lan != nil {
+		meta.LANAccess = lan
+	}
 	s.cfg.VPNServers[key] = meta
 	if err := s.saveConfig(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := s.syncVPNNAT(); err != nil {
+	if err := s.syncVPNAccess(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.applyLiveIfUp(kind, id)
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.server.update",
-		fmt.Sprintf("%s: %s :%d nat=%v endpoint=%q", kind, id, t.ListenPort, meta.NAT, host))
+		fmt.Sprintf("%s: %s :%d nat=%s lan=%s endpoint=%q",
+			kind, id, t.ListenPort, meta.NATModeValue(), strings.Join(meta.LANAccess, ","), host))
 	writeJSON(w, http.StatusOK, map[string]any{"server": s.buildServerView(kind, t)})
 }
 
-// syncVPNNAT пересчитывает подсети серверов VPN с включённым NAT
-// и применяет состояние файрвола (маскарад этих подсетей).
-func (s *Server) syncVPNNAT() error {
-	set := map[string]bool{}
+// syncVPNAccess пересчитывает NAT-подсети и доступ в LAN всех серверов
+// VPN и применяет состояние файрвола.
+func (s *Server) syncVPNAccess() error {
+	full := map[string]bool{}
+	internet := map[string]bool{}
+	type lanKey struct{ iface, subnet string }
+	lan := map[lanKey]bool{}
 	for _, kind := range []string{vpn.KindWireGuard, vpn.KindAWG} {
 		tunnels, err := vpn.List(kind)
 		if err != nil {
@@ -403,28 +530,70 @@ func (s *Server) syncVPNNAT() error {
 			if t.ListenPort <= 0 {
 				continue
 			}
-			if !s.vpnServerMeta(kind, t.ID).NAT {
-				continue
+			meta := s.vpnServerMeta(kind, t.ID)
+			sub := v4Subnet(t.Address)
+			switch meta.NATModeValue() {
+			case config.VPNNATModeFull:
+				if sub != "" {
+					full[sub] = true
+				}
+			case config.VPNNATModeInternet:
+				if sub != "" {
+					internet[sub] = true
+				}
 			}
-			if sub := v4Subnet(t.Address); sub != "" {
-				set[sub] = true
+			for _, s := range meta.LANAccess {
+				lan[lanKey{t.ID, s}] = true
 			}
 		}
 	}
-	out := make([]string, 0, len(set))
-	for sub := range set {
-		out = append(out, sub)
+	newFull := sortedKeys(full)
+	newInternet := sortedKeys(internet)
+	newLAN := make([]firewall.VPNLANRule, 0, len(lan))
+	for k := range lan {
+		newLAN = append(newLAN, firewall.VPNLANRule{Iface: k.iface, Subnet: k.subnet})
 	}
-	sort.Strings(out)
+	sort.Slice(newLAN, func(i, j int) bool {
+		if newLAN[i].Iface != newLAN[j].Iface {
+			return newLAN[i].Iface < newLAN[j].Iface
+		}
+		return newLAN[i].Subnet < newLAN[j].Subnet
+	})
+
 	st := s.currentState()
-	if stringSlicesEqual(st.VPNNAT, out) {
+	if stringSlicesEqual(st.VPNNAT, newFull) &&
+		stringSlicesEqual(st.VPNNATInternet, newInternet) &&
+		lanRulesEqual(st.VPNLAN, newLAN) {
 		return nil
 	}
-	st.VPNNAT = out
+	st.VPNNAT = newFull
+	st.VPNNATInternet = newInternet
+	st.VPNLAN = newLAN
 	return s.applyState(st)
 }
 
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func lanRulesEqual(a, b []firewall.VPNLANRule) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -461,7 +630,7 @@ func (s *Server) handleVPNClientCreate(w http.ResponseWriter, r *http.Request) {
 
 	ip := strings.TrimSpace(req.IP)
 	if ip == "" {
-		ip, err = nextClientIP(t)
+		ip, err = nextClientIP(t, s.parkedIPs(kind, id))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -481,7 +650,11 @@ func (s *Server) handleVPNClientCreate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "адрес вне подсети сервера")
 			return
 		}
-		if serverUsedIPs(t)[parsed.String()] {
+		used := serverUsedIPs(t)
+		for parked := range s.parkedIPs(kind, id) {
+			used[parked] = true
+		}
+		if used[parsed.String()] {
 			writeError(w, http.StatusConflict, "адрес уже занят")
 			return
 		}
@@ -506,12 +679,13 @@ func (s *Server) handleVPNClientCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.applyLiveIfUp(kind, id)
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.server.client.add",
 		fmt.Sprintf("%s/%s: %s %s", kind, id, strings.TrimSpace(req.Name), ip))
 	writeJSON(w, http.StatusOK, map[string]any{"server": s.buildServerView(kind, t)})
 }
 
-// handleVPNClientUpdate — изменение имени и/или адреса клиента.
+// handleVPNClientUpdate — изменение имени, адреса и включённости клиента.
 func (s *Server) handleVPNClientUpdate(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	id := r.PathValue("id")
@@ -525,8 +699,9 @@ func (s *Server) handleVPNClientUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name string `json:"name"`
-		IP   string `json:"ip"`
+		Name     string `json:"name"`
+		IP       string `json:"ip"`
+		Disabled *bool  `json:"disabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -537,21 +712,60 @@ func (s *Server) handleVPNClientUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "сервер не найден")
 		return
 	}
-	idx := -1
+	key := config.VPNServerKey(kind, id)
+	meta := s.cfg.VPNServers[key]
+	mc := meta.Clients[pub]
+
+	liveIdx := -1
 	for i := range t.Peers {
 		if t.Peers[i].PublicKey == pub {
-			idx = i
+			liveIdx = i
 			break
 		}
 	}
-	if idx < 0 {
+	if liveIdx < 0 && mc.Peer == nil {
 		writeError(w, http.StatusNotFound, "клиент не найден")
 		return
 	}
 
-	name := strings.TrimSpace(req.Name)
+	// Переключение включённости: выключенный пир уходит в парковку
+	// (wg не умеет отключать пиров штатно), включённый — возвращается.
+	if req.Disabled != nil && *req.Disabled != mc.Disabled {
+		if *req.Disabled {
+			if liveIdx < 0 {
+				writeError(w, http.StatusNotFound, "клиент не найден")
+				return
+			}
+			p := t.Peers[liveIdx]
+			t.Peers = append(t.Peers[:liveIdx], t.Peers[liveIdx+1:]...)
+			mc.Peer = &p
+			mc.Disabled = true
+			liveIdx = -1
+		} else {
+			if mc.Peer != nil {
+				t.Peers = append(t.Peers, *mc.Peer)
+				mc.Peer = nil
+				liveIdx = len(t.Peers) - 1
+			}
+			mc.Disabled = false
+		}
+	}
+
+	// Актуальный пир: живой или в парковке.
+	var peer *vpn.Peer
+	if liveIdx >= 0 {
+		peer = &t.Peers[liveIdx]
+	} else if mc.Peer != nil {
+		peer = mc.Peer
+	}
+	if peer == nil {
+		writeError(w, http.StatusNotFound, "клиент не найден")
+		return
+	}
+
+	mc.Name = strings.TrimSpace(req.Name)
 	ip := strings.TrimSpace(req.IP)
-	if ip != "" && ip != firstIP(t.Peers[idx].AllowedIPs) {
+	if ip != "" && ip != firstIP(peer.AllowedIPs) {
 		parsed := net.ParseIP(ip)
 		if parsed == nil || parsed.To4() == nil {
 			writeError(w, http.StatusBadRequest, "некорректный адрес клиента")
@@ -567,32 +781,30 @@ func (s *Server) handleVPNClientUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		used := serverUsedIPs(t)
-		delete(used, firstIP(t.Peers[idx].AllowedIPs)) // свой адрес не конфликт
+		for parked := range s.parkedIPs(kind, id) {
+			used[parked] = true
+		}
+		delete(used, firstIP(peer.AllowedIPs)) // свой адрес не конфликт
 		if used[parsed.String()] {
 			writeError(w, http.StatusConflict, "адрес уже занят")
 			return
 		}
-		t.Peers[idx].AllowedIPs = parsed.String() + "/32"
-		ip = parsed.String()
-	} else {
-		ip = firstIP(t.Peers[idx].AllowedIPs)
+		peer.AllowedIPs = parsed.String() + "/32"
 	}
+
 	if err := t.Save(kind); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	key := config.VPNServerKey(kind, id)
-	meta := s.cfg.VPNServers[key]
-	mc := meta.Clients[pub]
-	mc.Name = name
 	s.setVPNClientMeta(kind, id, pub, mc)
 	if err := s.saveConfig(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.applyLiveIfUp(kind, id)
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.server.client.update",
-		fmt.Sprintf("%s/%s: %s %s", kind, id, name, ip))
+		fmt.Sprintf("%s/%s: %s %s disabled=%v", kind, id, mc.Name,
+			firstIP(peer.AllowedIPs), mc.Disabled))
 	writeJSON(w, http.StatusOK, map[string]any{"server": s.buildServerView(kind, t)})
 }
 
@@ -621,21 +833,22 @@ func (s *Server) handleVPNClientDelete(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if idx < 0 {
+	key := config.VPNServerKey(kind, id)
+	meta := s.cfg.VPNServers[key]
+	mc, inMeta := meta.Clients[pub]
+	if idx < 0 && !inMeta {
 		writeError(w, http.StatusNotFound, "клиент не найден")
 		return
 	}
-	name := ""
-	key := config.VPNServerKey(kind, id)
-	if mc, ok := s.cfg.VPNServers[key].Clients[pub]; ok {
-		name = mc.Name
+	if idx >= 0 {
+		t.Peers = append(t.Peers[:idx], t.Peers[idx+1:]...)
+		if err := t.Save(kind); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.applyLiveIfUp(kind, id)
 	}
-	t.Peers = append(t.Peers[:idx], t.Peers[idx+1:]...)
-	if err := t.Save(kind); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if meta, ok := s.cfg.VPNServers[key]; ok && meta.Clients != nil {
+	if inMeta {
 		delete(meta.Clients, pub)
 		s.cfg.VPNServers[key] = meta
 		if err := s.saveConfig(); err != nil {
@@ -644,8 +857,45 @@ func (s *Server) handleVPNClientDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.server.client.delete",
-		fmt.Sprintf("%s/%s: %s", kind, id, name))
+		fmt.Sprintf("%s/%s: %s", kind, id, mc.Name))
 	writeJSON(w, http.StatusOK, map[string]any{"server": s.buildServerView(kind, t)})
+}
+
+// clientConfText собирает .conf клиента; второй результат — код HTTP.
+func (s *Server) clientConfText(kind, id, pub string) (string, int, error) {
+	t, err := vpn.Read(kind, id)
+	if err != nil {
+		return "", http.StatusNotFound, fmt.Errorf("сервер не найден")
+	}
+	meta := s.vpnServerMeta(kind, id)
+	mc, ok := meta.Clients[pub]
+	if !ok || mc.PrivateKey == "" {
+		return "", http.StatusBadRequest, fmt.Errorf(
+			"приватный ключ клиента неизвестен: конфигурация создана вне панели")
+	}
+	if meta.EndpointHost == "" {
+		return "", http.StatusBadRequest, fmt.Errorf(
+			"укажите «Endpoint клиентов» в настройках сервера — без хоста .conf неполон")
+	}
+	var peer *vpn.Peer
+	for i := range t.Peers {
+		if t.Peers[i].PublicKey == pub {
+			peer = &t.Peers[i]
+			break
+		}
+	}
+	if peer == nil && mc.Peer != nil {
+		peer = mc.Peer // конфиг скачивается и для выключенного клиента
+	}
+	if peer == nil {
+		return "", http.StatusNotFound, fmt.Errorf("клиент не найден")
+	}
+	conf, err := clientConf(t, *peer, mc,
+		meta.NATModeValue() != config.VPNNATModeNone, meta.EndpointHost)
+	if err != nil {
+		return "", http.StatusInternalServerError, err
+	}
+	return conf, 0, nil
 }
 
 // handleVPNClientConf — скачивание .conf клиента.
@@ -661,45 +911,53 @@ func (s *Server) handleVPNClientConf(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	t, err := vpn.Read(kind, id)
+	conf, code, err := s.clientConfText(kind, id, pub)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "сервер не найден")
+		writeError(w, code, err.Error())
 		return
 	}
-	var peer *vpn.Peer
-	for i := range t.Peers {
-		if t.Peers[i].PublicKey == pub {
-			peer = &t.Peers[i]
-			break
-		}
+	fname := sanitizeFilename(id + "-" + nameOf(s, kind, id, pub) + ".conf")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition",
+		fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
+			fname, pathEscapeUTF8(id+"-"+nameOf(s, kind, id, pub)+".conf")))
+	_, _ = w.Write([]byte(conf))
+}
+
+// nameOf — имя клиента для имени файла.
+func nameOf(s *Server, kind, id, pub string) string {
+	if mc, ok := s.vpnServerMeta(kind, id).Clients[pub]; ok && mc.Name != "" {
+		return mc.Name
 	}
-	if peer == nil {
-		writeError(w, http.StatusNotFound, "клиент не найден")
+	return "client"
+}
+
+// handleVPNClientQR — QR-код .conf клиента (SVG).
+func (s *Server) handleVPNClientQR(w http.ResponseWriter, r *http.Request) {
+	kind := r.PathValue("kind")
+	id := r.PathValue("id")
+	if !validVPNKind(kind) {
+		writeError(w, http.StatusBadRequest, "недопустимый тип сервера")
 		return
 	}
-	meta := s.vpnServerMeta(kind, id)
-	mc, ok := meta.Clients[pub]
-	if !ok || mc.PrivateKey == "" {
-		writeError(w, http.StatusBadRequest,
-			"приватный ключ клиента неизвестен: конфигурация создана вне панели")
+	pub, err := segToClientPublic(r.PathValue("pub"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if meta.EndpointHost == "" {
-		writeError(w, http.StatusBadRequest,
-			"укажите «Endpoint клиентов» в настройках сервера — без хоста .conf неполон")
+	conf, code, err := s.clientConfText(kind, id, pub)
+	if err != nil {
+		writeError(w, code, err.Error())
 		return
 	}
-	conf, err := clientConf(t, *peer, mc, meta.NAT, meta.EndpointHost)
+	svg, err := qr.SVG(conf, 4)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	fname := sanitizeFilename(t.ID + "-" + mc.Name + ".conf")
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition",
-		fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
-			fname, pathEscapeUTF8(t.ID+"-"+mc.Name+".conf")))
-	_, _ = w.Write([]byte(conf))
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(svg)
 }
 
 // clientConf собирает .conf клиента из конфигурации сервера.

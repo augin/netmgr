@@ -400,3 +400,38 @@ func TestRenderVPNNAT(t *testing.T) {
 		t.Error("ожидалась ошибка валидации подсети NAT VPN")
 	}
 }
+
+func TestRenderVPNAccessRules(t *testing.T) {
+	// Режим NAT «Интернет» и доступ клиентов VPN в LAN.
+	st := &State{
+		Filter: FilterState{
+			InputPolicy: PolicyAccept, ForwardPolicy: PolicyDrop, OutputPolicy: PolicyAccept,
+		},
+		VPNNATInternet: []string{"192.0.2.0/24"},
+		VPNLAN:         []VPNLANRule{{Iface: "nwg1", Subnet: "10.1.0.0/24"}},
+	}
+	rules := RenderState(st)
+	for _, want := range []string{
+		`ip saddr 192.0.2.0/24 ip daddr != {`,
+		`masquerade comment "netmgr:nat-vpn-net"`,
+		`iifname "nwg1" ip daddr 10.1.0.0/24 accept comment "netmgr:vpn-lan"`,
+	} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("нет %q:\n%s", want, rules)
+		}
+	}
+	// Доступ LAN идёт ПОСЛЕ правил пользователя (явный запрет приоритетнее).
+	if strings.Index(rules, "netmgr:vpn-lan") < strings.Index(rules, "netmgr:rule:") {
+		t.Error("правило LAN должно идти после правил пользователя")
+	}
+
+	// Валидация.
+	st.VPNLAN = []VPNLANRule{{Iface: "плохое имя", Subnet: "10.1.0.0/24"}}
+	if err := st.NATEnabledCheck(); err == nil {
+		t.Error("ожидалась ошибка валидации имени интерфейса LAN")
+	}
+	st.VPNLAN = []VPNLANRule{{Iface: "nwg1", Subnet: "не-подсеть"}}
+	if err := st.NATEnabledCheck(); err == nil {
+		t.Error("ожидалась ошибка валидации подсети LAN")
+	}
+}

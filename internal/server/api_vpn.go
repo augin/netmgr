@@ -193,7 +193,7 @@ func (s *Server) handleVPNDelete(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.cfg.VPNServers[key]; ok {
 		delete(s.cfg.VPNServers, key)
 		_ = s.saveConfig()
-		_ = s.syncVPNNAT()
+		_ = s.syncVPNAccess()
 	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.delete",
 		fmt.Sprintf("%s: %s", vpnKindName(kind), id))
