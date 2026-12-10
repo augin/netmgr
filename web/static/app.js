@@ -337,7 +337,9 @@ function sparklineSVG(values, max) {
 
 // Подсказка при наведении на график (делегирование — переживает перерисовку SVG).
 function bindChartTooltip() {
-  const host = $("#inet-blocks");
+  // Слушатель вешаем на корневой контейнер: графики живут в разных
+  // карточках («Интернет» и «VPN»).
+  const host = $("#view");
   if (!host || host._tooltipBound) return;
   host._tooltipBound = true;
 
@@ -727,14 +729,15 @@ async function renderDashboard() {
   const rules = fw.filter.rules || [];
   const activeRules = rules.filter((r) => r.enabled).length;
   const sys = data.system || {};
-  const ifaces = tr.interfaces || [];
 
-  // VPN-интерфейсы показываем отдельной карточкой.
+  // Графики и таблицы: основные интерфейсы и VPN — в раздельных блоках.
   const vpnSet = new Set(data.vpn_interfaces || []);
   const mainIfaces = data.interfaces.filter((i) => !vpnSet.has(i.name));
   const vpnIfaces = data.interfaces.filter((i) => vpnSet.has(i.name));
   const mainUp = mainIfaces.filter((i) => i.up).length;
   const vpnUp = vpnIfaces.filter((i) => i.up).length;
+  const mainCharts = (tr.interfaces || []).filter((i) => !vpnSet.has(i.name));
+  const vpnCharts = (tr.interfaces || []).filter((i) => vpnSet.has(i.name));
 
   $("#view").innerHTML = `
     <div id="job-slot"></div>
@@ -748,7 +751,7 @@ async function renderDashboard() {
           <h3>Интернет</h3>
         </div>
         <div id="inet-blocks">
-          ${ifaces.length ? ifaces.map((i) => wanBlockHTML(i, data)).join("") : '<div class="muted">Нет интерфейсов</div>'}
+          ${mainCharts.length ? mainCharts.map((i) => wanBlockHTML(i, data)).join("") : '<div class="muted">Нет интерфейсов</div>'}
         </div>
       </div>
 
@@ -775,6 +778,21 @@ async function renderDashboard() {
         </div>
       </div>
     </div>
+
+    ${vpnCharts.length ? `
+    <div class="cards cards-wide">
+      <div class="card card-lg">
+        <div class="card-head">
+          <div class="card-icon">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2.5l6 2.5v4.5c0 3.6-2.4 6.3-6 7.5-3.6-1.2-6-3.9-6-7.5V5l6-2.5z"/><path d="M7.5 10l1.8 1.8 3.2-3.6"/></svg>
+          </div>
+          <h3>VPN</h3>
+        </div>
+        <div id="vpn-blocks">
+          ${vpnCharts.map((i) => wanBlockHTML(i, data)).join("")}
+        </div>
+      </div>
+    </div>` : ""}
 
     <div class="cards">
       <div class="card">
