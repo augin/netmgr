@@ -707,3 +707,50 @@ th.col-switch { width: 42px; }
   flex-wrap: wrap;
   margin-top: 12px;
 }
+
+/* ---------- серверы VPN ---------- */
+.vpn-tabs { align-items: center; }
+.vpn-tabs .tab-plus { font-size: 18px; line-height: 1; padding: 6px 14px; font-weight: 700; }
+.vpn-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--border-strong); margin-right: 7px; vertical-align: middle;
+}
+.vpn-dot.on { background: var(--ok); }
+
+.title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.title-row h2 { margin: 0; }
+.vpn-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  margin: 5px 0 0; font-size: 12.5px; color: var(--text-dim);
+}
+.vpn-meta a { color: var(--accent); text-decoration: none; }
+.vpn-meta a:hover { text-decoration: underline; }
+
+.vpn-stats {
+  display: flex; flex-wrap: wrap; gap: 34px;
+  padding: 14px 0 2px; margin-top: 10px; border-top: 1px solid var(--border);
+}
+.vpn-stat .value { display: block; font-weight: 700; font-size: 16px; }
+.vpn-stat .label {
+  display: block; font-size: 11px; text-transform: uppercase;
+  letter-spacing: 0.04em; color: var(--text-dim); margin-top: 1px;
+}
+.vpn-stat .sub { display: block; font-size: 11px; color: var(--text-dim); }
+
+.vpn-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.vpn-section-title { font-weight: 600; font-size: 14.5px; margin-bottom: 10px; }
+.vpn-section-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.vpn-section-head .vpn-section-title { margin-bottom: 0; }
+
+.vpn-endpoint-row { display: flex; gap: 12px; align-items: flex-start; margin-top: 12px; }
+.vpn-endpoint-row .field { flex: 1; }
+
+.peer-search {
+  height: 34px; padding: 0 12px; width: 170px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--card); color: var(--text); font-size: 13.5px;
+}
+.peer-search:focus { outline: none; border-color: var(--accent); }

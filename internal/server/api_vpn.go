@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"netmgr/internal/auth"
+	"netmgr/internal/config"
 	"netmgr/internal/netif"
 	"netmgr/internal/vpn"
 )
@@ -185,6 +186,14 @@ func (s *Server) handleVPNDelete(w http.ResponseWriter, r *http.Request) {
 	if err := vpn.Delete(kind, id); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// Метаданные сервера VPN (если конфиг был сервером) — убираем
+	// и пересчитываем NAT-подсети.
+	key := config.VPNServerKey(kind, id)
+	if _, ok := s.cfg.VPNServers[key]; ok {
+		delete(s.cfg.VPNServers, key)
+		_ = s.saveConfig()
+		_ = s.syncVPNNAT()
 	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.delete",
 		fmt.Sprintf("%s: %s", vpnKindName(kind), id))

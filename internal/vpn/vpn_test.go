@@ -116,6 +116,14 @@ func TestValidate(t *testing.T) {
 		t.Errorf("корректная конфигурация отклонена: %v", err)
 	}
 
+	// Сервер с ListenPort допустим без пиров (клиенты добавляются позже).
+	srv := base()
+	srv.Peers = nil
+	srv.ListenPort = 51820
+	if err := srv.Validate(KindWireGuard); err != nil {
+		t.Errorf("сервер без пиров отклонён: %v", err)
+	}
+
 	bad := []func(*Tunnel){
 		func(tun *Tunnel) { tun.ID = "плохое имя" },
 		func(tun *Tunnel) { tun.Address = "не адрес" },

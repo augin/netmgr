@@ -20,6 +20,29 @@ const (
 	DefaultLogDir = "/var/log/netmgr"
 )
 
+// VPNClientMeta — служебные данные клиента сервера VPN:
+// имя для списка и приватный ключ для экспорта .conf клиента.
+type VPNClientMeta struct {
+	Name       string `json:"name,omitempty"`
+	PrivateKey string `json:"private_key,omitempty"`
+}
+
+// VPNServerMeta — служебные данные сервера VPN (хранятся вне .conf,
+// сам конфигурационный файл остаётся в нативном формате wg-quick).
+type VPNServerMeta struct {
+	// EndpointHost — хост для подключения в .conf клиентов (без порта).
+	EndpointHost string `json:"endpoint_host,omitempty"`
+	// NAT — доступ клиентов этого сервера в интернет через NAT роутера.
+	NAT bool `json:"nat,omitempty"`
+	// Clients — метки клиентов, ключ — публичный ключ клиента.
+	Clients map[string]VPNClientMeta `json:"clients,omitempty"`
+}
+
+// VPNServerKey — ключ метаданных сервера в конфигурации ("kind:id").
+func VPNServerKey(kind, id string) string {
+	return kind + ":" + id
+}
+
 // Config — параметры службы.
 type Config struct {
 	// ListenHTTP — адрес HTTP-слушателя (редирект на HTTPS), например ":80".
@@ -55,6 +78,10 @@ type Config struct {
 	// InterfaceLabels — человекочитаемые названия интерфейсов (WAN, LAN…).
 	// Ключ — имя интерфейса в системе, значение — название.
 	InterfaceLabels map[string]string `json:"interface_labels"`
+
+	// VPNServers — служебные данные серверов VPN (настройки доступа,
+	// метки клиентов). Ключ — config.VPNServerKey(kind, id).
+	VPNServers map[string]VPNServerMeta `json:"vpn_servers,omitempty"`
 
 	// NFTBinary / IPBinary — пути к внешним утилитам (ищутся в PATH).
 	NFTBinary string `json:"nft_binary"`

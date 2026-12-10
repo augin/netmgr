@@ -7,6 +7,7 @@ const state = {
   csrf: null,
   activeJob: null,
   fwTab: "rules",
+  vpnServerTab: null,
   timer: null,
 };
 
@@ -2002,6 +2003,342 @@ function openPfModal(pf, names) {
   ]);
 }
 
+/* ================= Серверы VPN ================= */
+
+const VPN_KIND_TITLES = { wireguard: "WireGuard", awg: "AmneziaWG" };
+
+// Текст последнего рукопожатия клиента.
+function peerHandshakeText(ts) {
+  if (!ts) return "—";
+  const diff = Math.floor(Date.now() / 1000) - ts;
+  if (diff < 60) return "только что";
+  if (diff < 3600) return `${Math.floor(diff / 60)} мин назад`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} ч назад`;
+  return `${Math.floor(diff / 86400)} дн назад`;
+}
+
+// Карточка сервера VPN: заголовок со статусом, полоса статистики,
+// настройки доступа и таблица клиентов.
+function vpnServerCardHTML(s) {
+  const clients = s.clients || [];
+  const metaBits = [s.id, s.address, s.listen_port ? ":" + s.listen_port : "",
+    s.mtu ? "MTU " + s.mtu : ""].filter(Boolean);
+  const rows = clients.map((c) => `
+    <tr data-search="${esc(((c.name || "") + " " + (c.ip || "") + " " + (c.endpoint || "")).toLowerCase())}">
+      <td><strong>${esc(c.name)}</strong></td>
+      <td>${c.online
+        ? '<span class="badge badge-up"><span class="dot"></span>ONLINE</span>'
+        : '<span class="badge badge-down">OFFLINE</span>'}</td>
+      <td class="mono">${esc(c.ip || "—")}</td>
+      <td class="mono">${esc(c.endpoint || "—")}</td>
+      <td class="mono">${esc(fmtBytes(c.rx))}</td>
+      <td class="mono">${esc(fmtBytes(c.tx))}</td>
+      <td>${esc(peerHandshakeText(c.last_handshake))}</td>
+      <td>
+        <div class="row">
+          <button class="btn btn-sm" data-peer-conf="${esc(c.seg)}" type="button"
+            title="${c.has_conf ? "Скачать .conf" : "Приватный ключ клиента неизвестен — конфиг создан вне панели"}"
+            ${c.has_conf ? "" : "disabled"}>.conf</button>
+          <button class="btn btn-sm" data-peer-edit="${esc(c.seg)}" type="button">Изменить</button>
+          <button class="btn btn-sm btn-danger" data-peer-del="${esc(c.seg)}" type="button">Удалить</button>
+        </div>
+      </td>
+    </tr>`).join("");
+
+  return `
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <div class="title-row">
+          <label class="switch" title="Включить или выключить сервер">
+            <input type="checkbox" id="vpnsrv-toggle" ${s.up ? "checked" : ""}>
+            <span class="slider"></span>
+          </label>
+          <h2>${esc(s.name)}</h2>
+          <span class="badge badge-accent">${esc(VPN_KIND_TITLES[s.kind] || s.kind)}</span>
+          ${s.up ? '<span class="badge badge-up"><span class="dot"></span>работает</span>' : '<span class="badge badge-down">остановлен</span>'}
+          ${s.boot ? '<span class="badge badge-up">при загрузке</span>' : ""}
+        </div>
+        <p class="vpn-meta">${metaBits.map((m) => `<span class="mono">${esc(m)}</span>`).join('<span class="muted"> · </span>')}
+          ${s.endpoint_host ? `<span class="muted"> · </span><a class="mono" href="https://${esc(s.endpoint_host)}" target="_blank" rel="noopener noreferrer">↗ ${esc(s.endpoint_host)}</a>` : ""}</p>
+        ${s.message ? `<p class="muted">${esc(s.message)}</p>` : ""}
+      </div>
+      <div class="row">
+        <button class="btn" id="vpnsrv-restart" type="button" ${s.up ? "" : "disabled"}>Рестарт</button>
+      </div>
+    </div>
+
+    <div class="vpn-stats">
+      <div class="vpn-stat"><span class="value mono">${esc(fmtBytes(s.rx))}</span><span class="label">RX</span></div>
+      <div class="vpn-stat"><span class="value mono">${esc(fmtBytes(s.tx))}</span><span class="label">TX</span></div>
+      <div class="vpn-stat"><span class="value">${s.online} / ${clients.length}</span><span class="label">Клиенты</span>${s.online ? `<span class="sub">${s.online} онлайн</span>` : ""}</div>
+      <div class="vpn-stat"><span class="value mono">UDP :${s.listen_port}</span><span class="label">Listen</span></div>
+    </div>
+
+    <div class="vpn-section">
+      <div class="vpn-section-title">Настройки доступа</div>
+      ${switchRow("vpnsrv-nat", "NAT", "Для доступа клиентов в интернет через NAT роутера.", s.nat)}
+      <div class="vpn-endpoint-row">
+        <div class="field">
+          <input id="vpnsrv-endpoint" type="text" placeholder=" " value="${esc(s.endpoint_host || "")}" autocomplete="off" spellcheck="false">
+          <label for="vpnsrv-endpoint">Endpoint клиентов</label>
+          <div class="help">Хост для подключения в .conf клиентов (без порта)</div>
+        </div>
+        <button class="btn" id="vpnsrv-save" type="button">Сохранить</button>
+      </div>
+    </div>
+
+    <div class="vpn-section">
+      <div class="vpn-section-head">
+        <div class="vpn-section-title">Клиенты (${s.online} / ${clients.length} онлайн)</div>
+        <div class="row">
+          <input id="peer-search" class="peer-search" type="text" placeholder="Поиск..." autocomplete="off">
+          <button class="btn btn-primary" id="peer-add" type="button">Добавить клиента</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Имя</th><th>Статус</th><th>IP</th><th>Endpoint</th><th>RX</th><th>TX</th><th>Handshake</th><th></th></tr></thead>
+          <tbody id="peer-rows">${rows || '<tr><td colspan="8" class="muted">Клиентов нет — нажмите «Добавить клиента»</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+  </div>`;
+}
+
+// Страница «Серверы VPN»: вкладки — конфигурации серверов, «+» — новый сервер.
+async function renderVPNServers() {
+  let data;
+  try {
+    data = await api("/api/vpn-servers");
+  } catch (err) {
+    $("#view").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+    return;
+  }
+  const servers = data.servers || [];
+  const srvKey = (s) => s.kind + ":" + s.id;
+  if (!state.vpnServerTab || !servers.some((s) => srvKey(s) === state.vpnServerTab)) {
+    state.vpnServerTab = servers.length ? srvKey(servers[0]) : null;
+  }
+  const active = servers.find((s) => srvKey(s) === state.vpnServerTab) || null;
+
+  $("#view").innerHTML = `
+    <div class="tabs vpn-tabs">
+      ${servers.map((s) => `
+        <button class="${active && srvKey(s) === state.vpnServerTab ? "active" : ""}"
+          data-vpnsrv-tab="${esc(srvKey(s))}" type="button" title="${esc(s.name)}">
+          <span class="vpn-dot ${s.up ? "on" : ""}"></span>${esc(s.name || s.id)}
+        </button>`).join("")}
+      <button class="tab-plus" id="vpnsrv-add" type="button" title="Добавить сервер VPN">+</button>
+    </div>
+    <div id="job-slot"></div>
+    ${(data.warnings || []).map((m) => `<div class="alert alert-warn">${esc(m)}</div>`).join("")}
+    ${active ? vpnServerCardHTML(active) : `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Серверов VPN нет</h2><p>Создайте сервер WireGuard или AmneziaWG — клиенты будут подключаться к нему</p></div>
+        <button class="btn btn-primary" id="vpnsrv-add-empty" type="button">Добавить сервер</button>
+      </div>
+      <div class="muted">Нажмите «+» рядом с вкладками, чтобы добавить сервер.</div>
+    </div>`}
+  `;
+
+  const bind = (id, ev, fn) => {
+    const el2 = document.getElementById(id);
+    if (el2) el2.addEventListener(ev, fn);
+  };
+  bind("vpnsrv-add", "click", openVpnServerModal);
+  bind("vpnsrv-add-empty", "click", openVpnServerModal);
+
+  $$("[data-vpnsrv-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.vpnServerTab = btn.getAttribute("data-vpnsrv-tab");
+      render();
+    });
+  });
+  if (!active) return;
+
+  const srvURL = `/api/vpn-servers/${active.kind}/${encodeURIComponent(active.id)}`;
+  const saveSettings = async () => {
+    const endpoint = document.getElementById("vpnsrv-endpoint");
+    const nat = document.getElementById("vpnsrv-nat");
+    try {
+      await api(srvURL, {
+        method: "PUT",
+        body: {
+          name: active.name,
+          address: active.address,
+          listen_port: active.listen_port,
+          mtu: active.mtu,
+          endpoint_host: endpoint ? endpoint.value.trim() : "",
+          nat: nat ? nat.checked : false,
+        },
+      });
+      toast("Настройки сохранены");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+    render();
+  };
+
+  bind("vpnsrv-toggle", "change", async (e) => {
+    try {
+      await api(`/api/vpn/${active.kind}/${encodeURIComponent(active.id)}/${e.target.checked ? "up" : "down"}`,
+        { method: "POST", body: {} });
+      toast(e.target.checked ? "Сервер запущен" : "Сервер остановлен");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+    render();
+  });
+
+  bind("vpnsrv-restart", "click", async () => {
+    try {
+      await api(`/api/vpn/${active.kind}/${encodeURIComponent(active.id)}/down`, { method: "POST", body: {} });
+      await api(`/api/vpn/${active.kind}/${encodeURIComponent(active.id)}/up`, { method: "POST", body: {} });
+      toast("Сервер перезапущен");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+    render();
+  });
+
+  bind("vpnsrv-nat", "change", saveSettings);
+  bind("vpnsrv-save", "click", saveSettings);
+
+  bind("peer-add", "click", () => openVpnClientModal(active, null));
+
+  const search = document.getElementById("peer-search");
+  if (search) {
+    search.addEventListener("input", () => {
+      const q = search.value.trim().toLowerCase();
+      $$("#peer-rows tr").forEach((tr) => {
+        const hay = tr.getAttribute("data-search");
+        tr.style.display = !q || (hay && hay.includes(q)) ? "" : "none";
+      });
+    });
+  }
+
+  const findClient = (seg) => (active.clients || []).find((c) => c.seg === seg);
+
+  $$("[data-peer-conf]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const c = findClient(btn.getAttribute("data-peer-conf"));
+      if (!c || !c.has_conf) return;
+      const a = document.createElement("a");
+      a.href = `${srvURL}/clients/${encodeURIComponent(c.seg)}/conf`;
+      a.download = "";
+      a.click();
+    });
+  });
+
+  $$("[data-peer-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const c = findClient(btn.getAttribute("data-peer-edit"));
+      if (c) openVpnClientModal(active, c);
+    });
+  });
+
+  $$("[data-peer-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const c = findClient(btn.getAttribute("data-peer-del"));
+      if (!c) return;
+      confirmDialog("Удаление клиента",
+        `Удалить клиента «${c.name}» (${c.ip || "без адреса"}) из сервера «${active.name}»?`,
+        async () => {
+          try {
+            await api(`${srvURL}/clients/${encodeURIComponent(c.seg)}`, { method: "DELETE" });
+            toast("Клиент удалён");
+          } catch (err) {
+            toast(err.message, "err");
+          }
+          render();
+        });
+    });
+  });
+}
+
+// Форма нового сервера VPN.
+function openVpnServerModal() {
+  const defaultPort = String(20000 + Math.floor(Math.random() * 40000));
+  const body = el(`<div class="form-grid">
+    ${sel("vs-kind", "Тип", "wireguard", [["wireguard", "WireGuard"], ["awg", "AmneziaWG (обфускация)"]])}
+    ${fld("vs-id", "Интерфейс", "", { help: "Имя интерфейса и файла конфигурации, например: nwg1" })}
+    ${fld("vs-name", "Название", "", { help: "Отображается во вкладке, например: Wireguard VPN Server" })}
+    ${fld("vs-address", "Адрес и подсеть", "172.16.6.1/24", { help: "Адрес сервера в подсети клиентов" })}
+    ${fld("vs-port", "UDP-порт", defaultPort, { type: "number", help: "Порт прослушивания сервера" })}
+    ${fld("vs-mtu", "MTU", "", { type: "number", help: "Пусто — по умолчанию (1420)" })}
+  </div>`);
+
+  openModal("Новый сервер VPN", body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Создать",
+      primary: true,
+      onClick: async (root) => {
+        const payload = {
+          kind: $("#vs-kind", root).value,
+          id: $("#vs-id", root).value.trim(),
+          name: $("#vs-name", root).value.trim(),
+          address: $("#vs-address", root).value.trim(),
+          listen_port: parseInt($("#vs-port", root).value, 10) || 0,
+          mtu: parseInt($("#vs-mtu", root).value, 10) || 0,
+        };
+        if (!payload.id) { toast("Укажите имя интерфейса", "err"); return; }
+        if (!payload.address) { toast("Укажите адрес сервера", "err"); return; }
+        try {
+          const res = await api("/api/vpn-servers", { method: "POST", body: payload });
+          closeModal();
+          state.vpnServerTab = res.server.kind + ":" + res.server.id;
+          toast("Сервер создан — запустите его тумблером");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+}
+
+// Форма клиента сервера VPN (добавление и изменение).
+function openVpnClientModal(s, client) {
+  const isNew = !client;
+  const body = el(`<div class="form-grid">
+    ${fld("vc-name", "Имя", client ? client.name : "", { help: "Например: mi14pro" })}
+    ${fld("vc-ip", "IP-адрес", client ? client.ip : "", {
+      help: isNew ? "Пусто — первый свободный адрес подсети сервера" : "Адрес клиента в подсети сервера",
+    })}
+  </div>`);
+
+  openModal(isNew ? `Новый клиент — ${s.name}` : `Клиент «${client.name}»`, body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: isNew ? "Добавить" : "Сохранить",
+      primary: true,
+      onClick: async (root) => {
+        const payload = {
+          name: $("#vc-name", root).value.trim(),
+          ip: $("#vc-ip", root).value.trim(),
+        };
+        if (!payload.name) { toast("Укажите имя клиента", "err"); return; }
+        const base = `/api/vpn-servers/${s.kind}/${encodeURIComponent(s.id)}/clients`;
+        try {
+          if (isNew) {
+            await api(base, { method: "POST", body: payload });
+          } else {
+            await api(`${base}/${encodeURIComponent(client.seg)}`, { method: "PUT", body: payload });
+          }
+          closeModal();
+          toast(isNew ? "Клиент добавлен — скачайте .conf" : "Клиент изменён");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+}
+
 /* ================= Маршрутизация и NAT ================= */
 
 // «Маршрутизация и NAT» → вкладка «Маршруты»: статические маршруты
@@ -3386,6 +3723,7 @@ const routes = {
   "/routing": { title: "Маршрутизация и NAT", render: renderRouting },
   "/dns": { title: "DNS", render: renderDNS },
   "/vpn": { title: "VPN", render: renderVPN },
+  "/vpn-servers": { title: "Серверы VPN", render: renderVPNServers },
   "/admin": { title: "Управление", render: renderAdmin },
   "/log": { title: "Журнал", render: renderLog },
 };

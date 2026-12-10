@@ -43,6 +43,9 @@ type State struct {
 	AppliedRoutes []netroute.Route `json:"applied_routes"`
 	// DNS — глобальные настройки DNS (раздел «DNS»).
 	DNS dnsresolve.Settings `json:"dns"`
+	// VPNNAT — подсети клиентов серверов VPN с включённым NAT:
+	// трафик этих подсетей маскарадится независимо от общего NAT.
+	VPNNAT []string `json:"vpn_nat,omitempty"`
 }
 
 var ifNameRe = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)

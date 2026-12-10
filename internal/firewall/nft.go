@@ -34,6 +34,10 @@ func RenderState(st *State) string {
 	if st.NATEnabled && len(st.NATInterfaces) > 0 {
 		fmt.Fprintf(&b, "\t\t%s masquerade comment \"netmgr:nat\"\n", oifExpr(st.NATInterfaces))
 	}
+	// NAT для клиентов серверов VPN (включается на сервере VPN).
+	for _, subnet := range st.VPNNAT {
+		fmt.Fprintf(&b, "\t\tip saddr %s masquerade comment \"netmgr:nat-vpn\"\n", subnet)
+	}
 	b.WriteString("\t}\n")
 
 	// Проброс портов: DNAT на входе.
@@ -361,5 +365,13 @@ func (e *Engine) table() string {
 
 // NATEnabledCheck — валидация состояния перед применением.
 func (s *State) NATEnabledCheck() error {
-	return ValidateNAT(s.NATEnabled, s.NATInterfaces)
+	if err := ValidateNAT(s.NATEnabled, s.NATInterfaces); err != nil {
+		return err
+	}
+	for _, subnet := range s.VPNNAT {
+		if _, _, err := net.ParseCIDR(subnet); err != nil {
+			return fmt.Errorf("некорректная подсеть NAT VPN: %q", subnet)
+		}
+	}
+	return nil
 }

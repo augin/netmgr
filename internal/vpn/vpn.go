@@ -413,7 +413,9 @@ func (t *Tunnel) Validate(kind string) error {
 			return fmt.Errorf("Jc должен быть в диапазоне 0–255")
 		}
 	}
-	if len(t.Peers) == 0 {
+	// Сервер (с ListenPort) может быть без пиров — клиенты добавляются
+	// позже; для клиентского туннеля пир обязателен.
+	if len(t.Peers) == 0 && t.ListenPort <= 0 {
 		return fmt.Errorf("добавьте хотя бы одного пира")
 	}
 	for i := range t.Peers {

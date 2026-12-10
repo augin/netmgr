@@ -1,0 +1,119 @@
+package server
+
+import (
+	"strings"
+	"testing"
+
+	"netmgr/internal/config"
+	"netmgr/internal/vpn"
+)
+
+func TestV4Subnet(t *testing.T) {
+	cases := map[string]string{
+		"172.16.6.1/24":               "172.16.6.0/24",
+		"10.0.0.5/30, 2001:db8::1/64": "10.0.0.4/30",
+		"2001:db8::1/64":              "",
+		"":                            "",
+		"мусор":                       "",
+	}
+	for in, want := range cases {
+		if got := v4Subnet(in); got != want {
+			t.Errorf("v4Subnet(%q) = %q, ожидалось %q", in, got, want)
+		}
+	}
+}
+
+func TestNextClientIP(t *testing.T) {
+	tun := &vpn.Tunnel{Address: "192.0.2.1/29"} // хосты .1—.6
+	ip, err := nextClientIP(tun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip != "192.0.2.2" {
+		t.Errorf("первый свободный: %q, ожидалось 192.0.2.2", ip)
+	}
+
+	tun.Peers = []vpn.Peer{
+		{AllowedIPs: "192.0.2.2/32"},
+		{AllowedIPs: "192.0.2.3/32, 198.51.100.0/24"},
+	}
+	ip, err = nextClientIP(tun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip != "192.0.2.4" {
+		t.Errorf("после занятых: %q, ожидалось 192.0.2.4", ip)
+	}
+
+	// Все адреса заняты — ошибка.
+	tun.Peers = nil
+	for _, last := range []string{"192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.6"} {
+		tun.Peers = append(tun.Peers, vpn.Peer{AllowedIPs: last + "/32"})
+	}
+	if _, err := nextClientIP(tun); err == nil {
+		t.Error("ожидалась ошибка «нет свободных адресов»")
+	}
+}
+
+func TestClientConf(t *testing.T) {
+	serverPriv, _, err := vpn.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPriv, _, err := vpn.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun := &vpn.Tunnel{
+		ID: "srv1", Address: "192.0.2.1/24",
+		PrivateKey: serverPriv, ListenPort: 51820, MTU: 1324,
+	}
+	peer := vpn.Peer{PublicKey: "PUB", AllowedIPs: "192.0.2.2/32"}
+	mc := config.VPNClientMeta{Name: "phone", PrivateKey: clientPriv}
+
+	conf, err := clientConf(tun, peer, mc, false, "vpn.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"[Interface]",
+		"PrivateKey = " + clientPriv,
+		"Address = 192.0.2.2/24",
+		"MTU = 1324",
+		"[Peer]",
+		"Endpoint = vpn.example.com:51820",
+		"AllowedIPs = 192.0.2.0/24",
+		"PersistentKeepalive = 25",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("нет %q в .conf:\n%s", want, conf)
+		}
+	}
+
+	// С NAT клиент получает полный туннель.
+	confNat, err := clientConf(tun, peer, mc, true, "vpn.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(confNat, "AllowedIPs = 0.0.0.0/0") {
+		t.Errorf("NAT-конфиг без полного туннеля:\n%s", confNat)
+	}
+}
+
+func TestClientSegRoundTrip(t *testing.T) {
+	pub := "abc+def/ghi=="
+	seg := clientSeg(pub)
+	if strings.ContainsAny(seg, "+/=") {
+		t.Errorf("сегмент не url-safe: %q", seg)
+	}
+	back, err := segToClientPublic(seg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back != pub {
+		t.Errorf("round-trip: %q != %q", back, pub)
+	}
+	if _, err := segToClientPublic("не-б64!"); err == nil {
+		t.Error("ожидалась ошибка на мусорном сегменте")
+	}
+}

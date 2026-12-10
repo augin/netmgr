@@ -379,3 +379,24 @@ func TestPortOperatorNormalization(t *testing.T) {
 		t.Errorf("eq с пустым первым полем: %+v", r3)
 	}
 }
+
+func TestRenderVPNNAT(t *testing.T) {
+	// NAT для клиентов сервера VPN рендерится независимо от общего NAT.
+	st := &State{
+		Filter: FilterState{
+			InputPolicy: PolicyAccept, ForwardPolicy: PolicyAccept, OutputPolicy: PolicyAccept,
+		},
+		VPNNAT: []string{"192.0.2.0/24"},
+	}
+	rules := RenderState(st)
+	want := `ip saddr 192.0.2.0/24 masquerade comment "netmgr:nat-vpn"`
+	if !strings.Contains(rules, want) {
+		t.Errorf("нет правила NAT VPN:\n%s", rules)
+	}
+
+	// Некорректная подсеть отклоняется перед применением.
+	st.VPNNAT = []string{"не-подсеть"}
+	if err := st.NATEnabledCheck(); err == nil {
+		t.Error("ожидалась ошибка валидации подсети NAT VPN")
+	}
+}
