@@ -22,8 +22,9 @@ const (
 	KindAWG       = "awg"
 )
 
-// Каталоги конфигураций.
-const (
+// Каталоги конфигураций. Переменные — чтобы тесты могли работать во
+// временных каталогах; в эксплуатации не меняются.
+var (
 	DirWireGuard = "/etc/wireguard"
 	DirAWG       = "/etc/amnezia/amneziawg"
 )

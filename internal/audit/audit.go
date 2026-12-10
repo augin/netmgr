@@ -4,6 +4,7 @@ package audit
 import (
 	"bufio"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -32,15 +33,21 @@ func (l *Logger) Log(user, ip, action, detail string) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// Сбой записи не должен ломать действие, но и молча терять
+	// событие нельзя: пишем в системный журнал службы.
 	if err := os.MkdirAll(dirOf(l.path), 0755); err != nil {
+		log.Printf("журнал аудита: %v", err)
 		return
 	}
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
+		log.Printf("журнал аудита: %v", err)
 		return
 	}
 	defer f.Close()
-	_, _ = f.WriteString(line)
+	if _, err := f.WriteString(line); err != nil {
+		log.Printf("журнал аудита: запись: %v", err)
+	}
 }
 
 // Tail возвращает последние n строк журнала (от новых к старым).

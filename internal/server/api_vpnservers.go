@@ -882,15 +882,7 @@ func (s *Server) clientConfText(kind, id, pub string) (string, int, error) {
 		return "", http.StatusNotFound, fmt.Errorf("сервер не найден")
 	}
 	meta := s.vpnServerMeta(kind, id)
-	mc, ok := meta.Clients[pub]
-	if !ok || mc.PrivateKey == "" {
-		return "", http.StatusBadRequest, fmt.Errorf(
-			"приватный ключ клиента неизвестен: конфигурация создана вне панели")
-	}
-	host, err := resolveEndpoint(meta.EndpointHost, s.wanIP())
-	if err != nil {
-		return "", http.StatusBadRequest, err
-	}
+	mc, inMeta := meta.Clients[pub]
 	var peer *vpn.Peer
 	for i := range t.Peers {
 		if t.Peers[i].PublicKey == pub {
@@ -903,6 +895,14 @@ func (s *Server) clientConfText(kind, id, pub string) (string, int, error) {
 	}
 	if peer == nil {
 		return "", http.StatusNotFound, fmt.Errorf("клиент не найден")
+	}
+	if !inMeta || mc.PrivateKey == "" {
+		return "", http.StatusBadRequest, fmt.Errorf(
+			"приватный ключ клиента неизвестен: конфигурация создана вне панели")
+	}
+	host, err := resolveEndpoint(meta.EndpointHost, s.wanIP())
+	if err != nil {
+		return "", http.StatusBadRequest, err
 	}
 	conf, err := clientConf(t, *peer, mc,
 		meta.NATModeValue() != config.VPNNATModeNone, host)
