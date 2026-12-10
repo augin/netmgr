@@ -736,7 +736,12 @@ async function renderDashboard() {
   const vpnIfaces = data.interfaces.filter((i) => vpnSet.has(i.name));
   const mainUp = mainIfaces.filter((i) => i.up).length;
   const vpnUp = vpnIfaces.filter((i) => i.up).length;
-  const mainCharts = (tr.interfaces || []).filter((i) => !vpnSet.has(i.name));
+  // В карточке «Интернет» интерфейсы с включённым NAT — наверху
+  // (стабильная сортировка: остальные сохраняют порядок).
+  const natSet = data.nat_enabled ? new Set(data.nat_interfaces || []) : new Set();
+  const mainCharts = (tr.interfaces || [])
+    .filter((i) => !vpnSet.has(i.name))
+    .sort((a, b) => (natSet.has(b.name) ? 1 : 0) - (natSet.has(a.name) ? 1 : 0));
   const vpnCharts = (tr.interfaces || []).filter((i) => vpnSet.has(i.name));
 
   $("#view").innerHTML = `
