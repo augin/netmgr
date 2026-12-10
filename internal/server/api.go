@@ -122,6 +122,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"hostname":        hostname,
 		"uptime_seconds":  int(uptime),
 		"interfaces":      ifaces,
+		"vpn_interfaces":  vpnInterfaceNames(ifaces),
 		"interfaces_up":   up,
 		"interfaces_all":  len(ifaces),
 		"routes":          routes,

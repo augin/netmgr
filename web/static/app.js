@@ -705,6 +705,18 @@ function wanBlockHTML(i, data) {
   </div>`;
 }
 
+// Строка таблицы интерфейсов на странице «Мониторинг».
+function monitorIfaceRow(i) {
+  return `
+    <tr>
+      <td>${i.label ? `<strong>${esc(i.label)}</strong> <span class="muted mono">(${esc(i.name)})</span>` : `<span class="mono">${esc(i.name)}</span>`}</td>
+      <td>${i.up ? '<span class="badge badge-up"><span class="dot"></span>UP</span>' : '<span class="badge badge-down">DOWN</span>'}</td>
+      <td class="mono">${esc(i.mac || "—")}</td>
+      <td>${esc(i.mtu)}</td>
+      <td class="mono">${i.addresses && i.addresses.length ? esc(i.addresses.join(", ")) : "—"}</td>
+    </tr>`;
+}
+
 async function renderDashboard() {
   const [data, fw, tr] = await Promise.all([
     api("/api/overview"),
@@ -716,6 +728,13 @@ async function renderDashboard() {
   const activeRules = rules.filter((r) => r.enabled).length;
   const sys = data.system || {};
   const ifaces = tr.interfaces || [];
+
+  // VPN-интерфейсы показываем отдельной карточкой.
+  const vpnSet = new Set(data.vpn_interfaces || []);
+  const mainIfaces = data.interfaces.filter((i) => !vpnSet.has(i.name));
+  const vpnIfaces = data.interfaces.filter((i) => vpnSet.has(i.name));
+  const mainUp = mainIfaces.filter((i) => i.up).length;
+  const vpnUp = vpnIfaces.filter((i) => i.up).length;
 
   $("#view").innerHTML = `
     <div id="job-slot"></div>
@@ -760,7 +779,7 @@ async function renderDashboard() {
     <div class="cards">
       <div class="card">
         <div class="label">Интерфейсы</div>
-        <div class="value">${data.interfaces_up} / ${data.interfaces_all}</div>
+        <div class="value">${mainUp} / ${mainIfaces.length}</div>
         <div class="hint">активных / всего</div>
       </div>
       <div class="card">
@@ -794,18 +813,27 @@ async function renderDashboard() {
         <table>
           <thead><tr><th>Имя</th><th>Состояние</th><th>MAC</th><th>MTU</th><th>Адреса</th></tr></thead>
           <tbody>
-            ${data.interfaces.map((i) => `
-              <tr>
-                <td>${i.label ? `<strong>${esc(i.label)}</strong> <span class="muted mono">(${esc(i.name)})</span>` : `<span class="mono">${esc(i.name)}</span>`}</td>
-                <td>${i.up ? '<span class="badge badge-up"><span class="dot"></span>UP</span>' : '<span class="badge badge-down">DOWN</span>'}</td>
-                <td class="mono">${esc(i.mac || "—")}</td>
-                <td>${esc(i.mtu)}</td>
-                <td class="mono">${i.addresses && i.addresses.length ? esc(i.addresses.join(", ")) : "—"}</td>
-              </tr>`).join("")}
+            ${mainIfaces.length ? mainIfaces.map((i) => monitorIfaceRow(i)).join("") : '<tr><td colspan="5" class="muted">Нет интерфейсов</td></tr>'}
           </tbody>
         </table>
       </div>
     </div>
+
+    ${vpnIfaces.length ? `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>VPN</h2><p>Туннели WireGuard и AmneziaWG — поднято ${vpnUp} из ${vpnIfaces.length}</p></div>
+        <a class="btn btn-sm" href="#/vpn">Настроить</a>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Имя</th><th>Состояние</th><th>MAC</th><th>MTU</th><th>Адреса</th></tr></thead>
+          <tbody>
+            ${vpnIfaces.map((i) => monitorIfaceRow(i)).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>` : ""}
 
     <div class="panel">
       <div class="panel-head">
