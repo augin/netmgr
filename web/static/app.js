@@ -2204,7 +2204,7 @@ function vpnServerCardHTML(s, ui) {
       <div class="setting-row">
         <div class="setting-copy">
           <span class="setting-title">Endpoint клиентов</span>
-          <span class="setting-description">Хост для подключения в .conf клиентов (без порта).</span>
+          <span class="setting-description">Хост для подключения в .conf клиентов (без порта). Пусто — внешний IP сервера.</span>
         </div>
         <div class="setting-control endpoint-control">
           <input id="vpnsrv-endpoint" type="text" placeholder="vpn.example.com" value="${esc(s.endpoint_host || "")}" autocomplete="off" spellcheck="false">

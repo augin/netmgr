@@ -1,3 +1,11 @@
+netmgr (1.0.35-1) unstable; urgency=medium
+
+  * Серверы VPN: если «Endpoint клиентов» не указан, в .conf клиента
+    подставляется внешний IP сервера (вместо ошибки). Ошибка остаётся
+    только когда внешний IP определить не удалось.
+
+ -- augin <augin@users.noreply.github.com>  Thu, 10 Dec 2026 22:10:00 +0300
+
 netmgr (1.0.34-1) unstable; urgency=medium
 
   * Серверы VPN: QR-код и копирование .conf клиента (собственный

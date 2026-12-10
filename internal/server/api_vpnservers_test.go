@@ -117,3 +117,18 @@ func TestClientSegRoundTrip(t *testing.T) {
 		t.Error("ожидалась ошибка на мусорном сегменте")
 	}
 }
+
+func TestResolveEndpoint(t *testing.T) {
+	// Явный Endpoint имеет приоритет.
+	if got, err := resolveEndpoint("vpn.example.com", "1.2.3.4"); err != nil || got != "vpn.example.com" {
+		t.Errorf("явный хост: %q, %v", got, err)
+	}
+	// Без хоста — внешний IP.
+	if got, err := resolveEndpoint("", "93.95.101.153"); err != nil || got != "93.95.101.153" {
+		t.Errorf("подстановка IP: %q, %v", got, err)
+	}
+	// Ничего нет — ошибка.
+	if _, err := resolveEndpoint("  ", ""); err == nil {
+		t.Error("ожидалась ошибка без хоста и без внешнего IP")
+	}
+}

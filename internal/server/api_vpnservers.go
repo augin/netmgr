@@ -873,9 +873,9 @@ func (s *Server) clientConfText(kind, id, pub string) (string, int, error) {
 		return "", http.StatusBadRequest, fmt.Errorf(
 			"приватный ключ клиента неизвестен: конфигурация создана вне панели")
 	}
-	if meta.EndpointHost == "" {
-		return "", http.StatusBadRequest, fmt.Errorf(
-			"укажите «Endpoint клиентов» в настройках сервера — без хоста .conf неполон")
+	host, err := resolveEndpoint(meta.EndpointHost, s.wanIP())
+	if err != nil {
+		return "", http.StatusBadRequest, err
 	}
 	var peer *vpn.Peer
 	for i := range t.Peers {
@@ -891,11 +891,24 @@ func (s *Server) clientConfText(kind, id, pub string) (string, int, error) {
 		return "", http.StatusNotFound, fmt.Errorf("клиент не найден")
 	}
 	conf, err := clientConf(t, *peer, mc,
-		meta.NATModeValue() != config.VPNNATModeNone, meta.EndpointHost)
+		meta.NATModeValue() != config.VPNNATModeNone, host)
 	if err != nil {
 		return "", http.StatusInternalServerError, err
 	}
 	return conf, 0, nil
+}
+
+// resolveEndpoint — хост подключения для .conf клиента: явный Endpoint
+// из настроек сервера или (если не задан) внешний IP сервера.
+func resolveEndpoint(host, wanIP string) (string, error) {
+	host = strings.TrimSpace(host)
+	if host != "" {
+		return host, nil
+	}
+	if wanIP != "" {
+		return wanIP, nil
+	}
+	return "", fmt.Errorf("не удалось определить внешний IP сервера — укажите «Endpoint клиентов» в настройках")
 }
 
 // handleVPNClientConf — скачивание .conf клиента.
