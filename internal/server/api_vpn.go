@@ -3,11 +3,46 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"regexp"
+	"sort"
 	"strings"
 
 	"netmgr/internal/auth"
+	"netmgr/internal/netif"
 	"netmgr/internal/vpn"
 )
+
+// vpnStandardRe — стандартные имена интерфейсов туннелей (wg0, awg1):
+// скрываются даже если конфигурация уже удалена.
+var vpnStandardRe = regexp.MustCompile(`^(wg|awg)[0-9]+$`)
+
+// vpnInterfaceNames возвращает отсортированный список имён интерфейсов
+// VPN-туннелей: по конфигурациям WireGuard/AmneziaWG плюс стандартные
+// имена вида wg0. Такие интерфейсы настраиваются на вкладке VPN и не
+// должны засорять общий список интерфейсов.
+func vpnInterfaceNames(ifaces []netif.Interface) []string {
+	names := make(map[string]bool)
+	for _, kind := range []string{vpn.KindWireGuard, vpn.KindAWG} {
+		tunnels, err := vpn.List(kind)
+		if err != nil {
+			continue
+		}
+		for _, t := range tunnels {
+			names[t.ID] = true
+		}
+	}
+	for _, iface := range ifaces {
+		if vpnStandardRe.MatchString(iface.Name) {
+			names[iface.Name] = true
+		}
+	}
+	out := make([]string, 0, len(names))
+	for n := range names {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // vpnKind проверяет тип туннеля из пути запроса.
 func vpnKind(r *http.Request) (string, bool) {

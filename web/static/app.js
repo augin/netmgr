@@ -838,6 +838,10 @@ async function renderDashboard() {
 async function renderInterfaces() {
   const data = await api("/api/interfaces");
   state.labels = collectLabels(data.interfaces, data.labels);
+  // VPN-интерфейсы (WireGuard, AmneziaWG) настраиваются на своей
+  // вкладке — в общем списке их не показываем.
+  const vpnIfaces = new Set(data.vpn_interfaces || []);
+  const shown = data.interfaces.filter((i) => !vpnIfaces.has(i.name));
   $("#view").innerHTML = `
     <p class="page-sub">${esc(data.file_path)} — изменения применяются с защитой от потери доступа</p>
     <div id="job-slot"></div>
@@ -854,7 +858,7 @@ async function renderInterfaces() {
         <table>
           <thead><tr><th>Имя</th><th>Состояние</th><th>Адреса</th><th>Конфигурация</th><th>MAC</th><th></th></tr></thead>
           <tbody>
-            ${data.interfaces.map((i) => {
+            ${shown.map((i) => {
               const cfg = i.config;
               return `
               <tr>

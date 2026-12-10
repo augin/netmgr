@@ -332,6 +332,7 @@ func (s *Server) handleInterfaces(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"interfaces":     ifaces,
+		"vpn_interfaces": vpnInterfaceNames(ifaces),
 		"orphan_configs": orphans,
 		"labels":         s.cfg.InterfaceLabels,
 		"file":           string(file.Render()),
