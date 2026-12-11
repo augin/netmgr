@@ -3616,13 +3616,20 @@ function bindFircMonBody() {
 // Вкладка «Выход»: с какого адреса выходит трафик внутренних
 // адресов и сетей (исходящий NAT).
 async function renderEgress() {
-  const [data, fw] = await Promise.all([
+  const [data, fw, ifacesData] = await Promise.all([
     api("/api/egress"),
     api("/api/firewall"),
+    api("/api/interfaces"),
   ]);
   const rules = data.egress || [];
   const natIfaces = data.nat_interfaces || [];
-  state.labels = state.labels || {};
+  state.labels = collectLabels(ifacesData.interfaces, ifacesData.labels);
+  // Адреса, настроенные на сервере, — для выбора адреса выхода.
+  const serverAddrs = [];
+  (ifacesData.interfaces || []).forEach((i) => (i.addresses || []).forEach((a) => {
+    const ip = String(a).split("/")[0];
+    if (ip && ip.includes(".")) serverAddrs.push([ip, `${ip} — ${ifaceTitle(i.name)}`]);
+  }));
 
   $("#view").innerHTML = `
     ${routingTabs()}
@@ -3673,12 +3680,12 @@ async function renderEgress() {
       <pre class="code">${esc(fw.rendered_rules || "")}</pre>
     </div>`;
 
-  $("#egress-add").addEventListener("click", () => openEgressModal(null));
+  $("#egress-add").addEventListener("click", () => openEgressModal(null, serverAddrs));
 
   $$("[data-egress-edit]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const rule = rules.find((x) => x.id === btn.getAttribute("data-egress-edit"));
-      if (rule) openEgressModal(rule);
+      if (rule) openEgressModal(rule, serverAddrs);
     });
   });
 
@@ -3703,10 +3710,13 @@ async function renderEgress() {
   });
 }
 
-// Форма правила исходящего NAT: создание и изменение.
-function openEgressModal(rule) {
+// Форма правила исходящего NAT: создание и изменение. Адрес выхода
+// выбирается из настроенных на сервере или вводится вручную.
+function openEgressModal(rule, serverAddrs) {
   const isNew = !rule;
   const r = rule || { enabled: true, name: "", source: "", address: "" };
+  const addrs = serverAddrs || [];
+  const known = addrs.some(([ip]) => ip === r.address);
   const body = el(`<div>
     <div class="checks mb-12">
       ${chk("eg-enabled", "Включить правило", r.enabled)}
@@ -3714,11 +3724,25 @@ function openEgressModal(rule) {
     <div class="form-grid">
       ${fld("eg-name", "Название", r.name || "", { help: "Например: «Сервер 1С»" })}
       ${fld("eg-source", "Внутренний адрес или сеть", r.source || "", { help: "10.1.0.5 или 10.1.0.0/24" })}
-      ${fld("eg-address", "Адрес выхода", r.address || "", { help: "Публичный адрес, с которого выходит трафик" })}
+      ${sel("eg-address-sel", "Адрес выхода", known ? r.address : "",
+        addrs.concat([["", "Другой адрес — вручную"]]),
+        { help: "Адреса, настроенные на сервере" })}
+    </div>
+    <div class="form-grid" id="eg-address-row">
+      ${fld("eg-address", "Адрес выхода вручную", known ? "" : (r.address || ""), { help: "Публичный адрес, с которого выходит трафик" })}
     </div>
     <p class="muted small mt-16">Правило подменяет адрес источника на выбранном интерфейсе NAT.
       Для VPN-туннелей оно не применяется.</p>
   </div>`);
+
+  // Пока выбран адрес сервера, ручной ввод скрыт.
+  const syncAddr = () => {
+    const manual = $("#eg-address-sel", body).value === "";
+    $("#eg-address-row", body).style.display = manual ? "" : "none";
+    if (!manual) $("#eg-address", body).value = "";
+  };
+  $("#eg-address-sel", body).addEventListener("change", syncAddr);
+  syncAddr();
 
   openModal(isNew ? "Новое правило выхода" : `Правило выхода «${r.name}»`, body, [
     { label: "Отмена", onClick: closeModal },
@@ -3729,7 +3753,7 @@ function openEgressModal(rule) {
         const payload = {
           name: $("#eg-name", root).value.trim(),
           source: $("#eg-source", root).value.trim(),
-          address: $("#eg-address", root).value.trim(),
+          address: $("#eg-address-sel", root).value || $("#eg-address", root).value.trim(),
           enabled: $("#eg-enabled", root).checked,
         };
         if (!payload.source || !payload.address) {
