@@ -524,6 +524,7 @@ function openModal(title, bodyNode, actions) {
 
 function closeModal() {
   $("#modal").classList.add("hidden");
+  $("#modal").classList.remove("catalog-wide");
   $("#modal-body").innerHTML = "";
   $("#modal-foot").innerHTML = "";
 }
@@ -2757,6 +2758,7 @@ function bindFircTabs() {
 async function fircGroupsHTML() {
   const [groups, ifaces] = await Promise.all([api("/api/firc/groups"), api("/api/firc/interfaces")]);
   state.fircIfaces = ifaces.interfaces || [];
+  state.fircGroups = groups.groups || [];
   const rows = (groups.groups || []).map((g) => {
     const rules = g.rules || [];
     const state_ = g.live ? '<span class="badge badge-up"><span class="dot"></span>работает</span>'
@@ -2789,7 +2791,10 @@ async function fircGroupsHTML() {
           <h2>Группы маршрутизации</h2>
           <p>Домены группы направляются через выбранный интерфейс или туннель. Группы и правила хранятся в firc.</p>
         </div>
-        <button class="btn btn-primary" id="firc-add" type="button">Добавить группу</button>
+        <div class="row">
+          <button class="btn" id="firc-catalog" type="button">Добавить из каталога</button>
+          <button class="btn btn-primary" id="firc-add" type="button">Добавить группу</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
@@ -2849,6 +2854,7 @@ function fircStatusHTML(st) {
 function bindFircActions() {
   const bind = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
   bind("firc-add", () => openFircGroupModal(null));
+  bind("firc-catalog", openFircCatalogModal);
   bind("firc-restart", () => confirmDialog("Перезапуск firc",
     "Перезапустить демон firc? Маршрутизация доменов будет недоступна несколько секунд.",
     () => act(() => api("/api/firc/restart", { method: "POST", body: {} }), "firc перезапускается")));
@@ -3010,6 +3016,150 @@ async function openFircRulesModal(group) {
       }
     }));
   }
+}
+
+/* ---------- каталог сервисов ---------- */
+
+const FIRC_CATEGORIES = [
+  ["", "Все"], ["social", "Соцсети"], ["media", "Медиа"], ["ai", "AI"],
+  ["developer", "Разработка"], ["cloud", "Облако"], ["gaming", "Игры"], ["block", "Блок"],
+];
+
+// Цвет плитки сервиса по категории каталога.
+function fircCatColor(cat) {
+  return {
+    ai: "#8b5cf6", social: "#1185fe", media: "#e8488f", developer: "#f38020",
+    cloud: "#0b4680", gaming: "#14b8a6", block: "#d64545",
+  }[cat] || "#6b7a8d";
+}
+
+// Буквы для плитки сервиса.
+function fircPresetMark(p) {
+  return (p.name.replace(/[^A-Za-zА-Яа-я0-9]/g, "") || p.id).slice(0, 2).toUpperCase();
+}
+
+// Окно «Каталог сервисов»: поиск, категории, выбор сервисов и туннеля.
+// Каждый выбранный сервис становится своей группой firc.
+async function openFircCatalogModal() {
+  let data;
+  try {
+    data = await api("/api/firc/catalog");
+  } catch (err) {
+    toast(err.message, "err");
+    return;
+  }
+  if (!state.fircIfaces || !state.fircIfaces.length) {
+    try {
+      state.fircIfaces = (await api("/api/firc/interfaces")).interfaces || [];
+    } catch (err) {
+      state.fircIfaces = [];
+    }
+  }
+  const presets = data.catalog || [];
+  const addedNames = new Set((state.fircGroups || []).map((g) => g.name));
+  // Составные списки каталога: «сервис входит в список».
+  const coveredBy = {};
+  presets.forEach((p) => (p.covers || []).forEach((id) => {
+    if (!coveredBy[id]) coveredBy[id] = p.name;
+  }));
+  const selected = new Set();
+  let query = "";
+  let category = "";
+
+  const ifaces = (state.fircIfaces || []).filter((i) => !["block", "dns", "blackhole"].includes(i.id));
+  const body = el(`<div class="catalog">
+    <div class="catalog-search">
+      <input type="search" id="fc-search" placeholder="netflix, telegram, ai...">
+      <span class="muted small" id="fc-count"></span>
+    </div>
+    <div class="chips-row" id="fc-chips"></div>
+    <div class="preset-grid" id="fc-grid"></div>
+    <div class="catalog-foot">
+      <div class="field">
+        <select id="fc-iface">
+          ${ifaces.map((i) => `<option value="${esc(i.id)}">${esc(fircIfaceTitle(i))}</option>`).join("") || '<option value="">нет интерфейсов</option>'}
+        </select>
+        <label for="fc-iface">Туннель</label>
+      </div>
+      <div class="help">Выбранные сервисы будут направлены через выбранный интерфейс.<br>
+        Сервисы с блокировкой (реклама и трекеры) идут в служебный интерфейс «block».</div>
+    </div>
+  </div>`);
+
+  $("#modal").classList.add("catalog-wide");
+  openModal("Каталог сервисов", body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Создать (0)", primary: true,
+      onClick: async (root) => {
+        const ids = Array.from(selected);
+        if (!ids.length) { toast("Выберите сервисы", "err"); return; }
+        const iface = $("#fc-iface", root).value;
+        if (!iface) { toast("Выберите интерфейс назначения", "err"); return; }
+        try {
+          const out = await api("/api/firc/catalog/add", {
+            method: "POST", body: { ids, interface: iface },
+          });
+          const results = out.results || [];
+          const errs = results.filter((r) => r.error).map((r) => `${r.name}: ${r.error}`);
+          closeModal();
+          if (errs.length) toast(`Создано групп: ${out.created}. Ошибки: ${errs.join("; ")}`, "err");
+          else toast(`Создано групп: ${out.created}`);
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+  const createBtn = $$("#modal-foot .btn")[1];
+
+  const renderCatalog = () => {
+    // Чипы категорий со счётчиками.
+    $("#fc-chips", body).innerHTML = FIRC_CATEGORIES.map(([id, label]) => {
+      const n = id ? presets.filter((p) => p.category === id).length : presets.length;
+      return `<button type="button" class="cat-chip ${category === id ? "active" : ""}" data-cat="${id}" aria-pressed="${category === id}">${esc(label)} <b>${n}</b></button>`;
+    }).join("");
+    $$("#fc-chips [data-cat]", body).forEach((chip) => chip.addEventListener("click", () => {
+      category = chip.getAttribute("data-cat");
+      renderCatalog();
+    }));
+
+    // Сетка сервисов.
+    const q = query.trim().toLowerCase();
+    const list = presets.filter((p) =>
+      (!category || p.category === category) &&
+      (!q || `${p.name} ${p.id} ${p.notice || ""}`.toLowerCase().includes(q)));
+    $("#fc-count", body).textContent = `${list.length} сервисов`;
+    $("#fc-grid", body).innerHTML = list.map((p) => {
+      const added = addedNames.has(p.name);
+      const cover = coveredBy[p.id];
+      return `<button type="button" class="preset-card ${added ? "added" : ""} ${selected.has(p.id) ? "selected" : ""}"
+        data-preset="${esc(p.id)}" ${added ? "disabled" : ""} title="${esc(p.notice || p.name)}">
+        ${added ? '<span class="preset-badge">добавлено</span>' : ""}
+        ${!added && cover ? `<span class="preset-badge preset-badge-help" title="Уже входит в составной список «${esc(cover)}»">в «${esc(cover)}»</span>` : ""}
+        ${p.notice ? '<span class="preset-notice" aria-label="примечание">⚠</span>' : ""}
+        <span class="preset-tile" style="background:${fircCatColor(p.category)}">${esc(fircPresetMark(p))}</span>
+        <span class="preset-name">${esc(p.name)}</span>
+      </button>`;
+    }).join("") || '<div class="muted">Ничего не найдено</div>';
+    $$("#fc-grid [data-preset]", body).forEach((card) => card.addEventListener("click", () => {
+      const id = card.getAttribute("data-preset");
+      if (selected.has(id)) selected.delete(id); else selected.add(id);
+      renderCatalog();
+    }));
+
+    if (createBtn) {
+      createBtn.textContent = `Создать (${selected.size})`;
+      createBtn.disabled = selected.size === 0;
+    }
+  };
+
+  $("#fc-search", body).addEventListener("input", (e) => {
+    query = e.target.value;
+    renderCatalog();
+  });
+  renderCatalog();
 }
 
 /* ================= Маршрутизация и NAT ================= */

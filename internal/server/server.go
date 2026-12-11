@@ -288,6 +288,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/firc/groups/{id}/rules", authed(s.handleFircRuleCreate))
 	mux.Handle("PUT /api/firc/groups/{id}/rules/{rule}", authed(s.handleFircRuleUpdate))
 	mux.Handle("DELETE /api/firc/groups/{id}/rules/{rule}", authed(s.handleFircRuleDelete))
+	mux.Handle("GET /api/firc/catalog", authed(s.handleFircCatalog))
+	mux.Handle("POST /api/firc/catalog/add", authed(s.handleFircCatalogAdd))
 	mux.Handle("GET /api/firc/events", authed(s.handleFircEvents))
 	mux.Handle("POST /api/firc/restart", authed(s.handleFircRestart))
 	mux.Handle("GET /api/static-routes", authed(s.handleStaticRoutes))
