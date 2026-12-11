@@ -73,6 +73,12 @@ func RenderState(st *State) string {
 	// Проброс портов: DNAT на входе.
 	b.WriteString("\tchain prerouting {\n")
 	b.WriteString("\t\ttype nat hook prerouting priority dstnat; policy accept;\n")
+	// Маршрутизация по доменам для клиентов VPN: их DNS уходит в
+	// прокси firc, домены получают адреса из его пула.
+	for _, iface := range st.VPNDNSIfaces {
+		fmt.Fprintf(&b, "\t\tiifname %q meta l4proto { udp, tcp } th dport 53 redirect to :3553 comment \"netmgr:vpn-dns\"\n",
+			iface)
+	}
 	for _, p := range st.PortForwards {
 		if !p.Enabled {
 			continue
@@ -94,6 +100,12 @@ func RenderState(st *State) string {
 		if line := renderFilterRule(r); line != "" {
 			b.WriteString(line)
 		}
+	}
+	// Прокси firc принимает DNS клиентов VPN (маршрутизация по
+	// доменам). После правил пользователя — его запрет важнее.
+	for _, iface := range st.VPNDNSIfaces {
+		fmt.Fprintf(&b, "\t\tiifname %q meta l4proto { udp, tcp } th dport 3553 accept comment \"netmgr:vpn-dns\"\n",
+			iface)
 	}
 	b.WriteString("\t}\n")
 

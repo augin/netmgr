@@ -49,6 +49,10 @@ type VPNServerMeta struct {
 	Nat bool `json:"nat,omitempty"`
 	// LANAccess — подсети LAN, доступные клиентам этого сервера.
 	LANAccess []string `json:"lan_access,omitempty"`
+	// DomainRouting — маршрутизация по доменам (firc) для клиентов:
+	// их DNS уходит в прокси firc, домены получают адреса из его пула
+	// и маршрутизируются по группам.
+	DomainRouting bool `json:"domain_routing,omitempty"`
 	// Clients — метки клиентов, ключ — публичный ключ клиента.
 	Clients map[string]VPNClientMeta `json:"clients,omitempty"`
 }

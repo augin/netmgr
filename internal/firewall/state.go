@@ -58,6 +58,9 @@ type State struct {
 	// закрыт доступ в частные сети, кроме выбранных сегментов (VPNLAN)
 	// и собственной подсети туннеля.
 	VPNServers []VPNServerNet `json:"vpn_servers,omitempty"`
+	// VPNDNSIfaces — интерфейсы серверов VPN с маршрутизацией по
+	// доменам: DNS клиентов этих серверов уходит в прокси firc.
+	VPNDNSIfaces []string `json:"vpn_dns_ifaces,omitempty"`
 }
 
 // VPNServerNet — интерфейс сервера VPN и его собственная подсеть.

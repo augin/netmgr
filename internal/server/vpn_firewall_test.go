@@ -146,3 +146,39 @@ func TestVPNServerLANAccess(t *testing.T) {
 		t.Error("правила доступа остались после удаления сервера")
 	}
 }
+
+func TestVPNServerDomainRouting(t *testing.T) {
+	e := newTestEnv(t)
+	createWGServer(t, e, "srv1")
+
+	// Без firc включить нельзя: DNS клиентов некому принимать.
+	status, out := updateServer(e, "srv1", map[string]any{"domain_routing": true})
+	if status != http.StatusBadRequest || !strings.Contains(out["error"].(string), "firc") {
+		t.Errorf("включение без firc: %d %v", status, out)
+	}
+
+	// С firc — DNS клиентов уходит в его прокси.
+	fakeFircDaemon(t, e, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	})
+	if status, out := updateServer(e, "srv1", map[string]any{"domain_routing": true}); status != http.StatusOK {
+		t.Fatalf("включение: %d %v", status, out)
+	}
+	rules := e.renderedRules()
+	redirect := `iifname "srv1" meta l4proto { udp, tcp } th dport 53 redirect to :3553 comment "netmgr:vpn-dns"`
+	accept := `iifname "srv1" meta l4proto { udp, tcp } th dport 3553 accept comment "netmgr:vpn-dns"`
+	if !strings.Contains(rules, redirect) {
+		t.Errorf("нет перехвата DNS клиентов:\n%s", rules)
+	}
+	if !strings.Contains(rules, accept) {
+		t.Errorf("нет приёма DNS-прокси:\n%s", rules)
+	}
+
+	// Выключение убирает правила.
+	if status, _ := updateServer(e, "srv1", map[string]any{"domain_routing": false}); status != http.StatusOK {
+		t.Fatalf("выключение: %d", status)
+	}
+	if strings.Contains(e.renderedRules(), "netmgr:vpn-dns") {
+		t.Error("правила остались после выключения настройки")
+	}
+}

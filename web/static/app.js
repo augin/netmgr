@@ -2167,6 +2167,7 @@ function srvPayload(s, over) {
     endpoint_host: s.endpoint_host || "",
     nat_mode: s.nat_mode || "none",
     lan_access: (s.lan_access || []).slice(),
+    domain_routing: s.domain_routing === true,
     amnezia: s.amnezia || null,
   }, over || {});
 }
@@ -2292,6 +2293,19 @@ function vpnServerCardHTML(s, ui) {
               ${availLan.map((sub) => `<option value="${esc(sub)}">${esc(ui.lanLabels[sub] || sub)}</option>`).join("")}
             </select>
           </div>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <span class="setting-title">Маршрутизация по доменам</span>
+          <span class="setting-description">DNS клиентов уходит в прокси firc: домены маршрутизируются
+            по группам (например, «Все AI сервисы» через туннель). Требуется firc.</span>
+        </div>
+        <div class="setting-control">
+          <label class="switch" title="Включить маршрутизацию по доменам для клиентов">
+            <input type="checkbox" id="vpnsrv-domains" ${s.domain_routing ? "checked" : ""}>
+            <span class="slider"></span>
+          </label>
         </div>
       </div>
       <div class="setting-row">
@@ -2444,6 +2458,12 @@ async function renderVPNServers() {
       if (mode === (active.nat_mode || "none")) return;
       put(srvPayload(active, { nat_mode: mode }), "Режим NAT изменён");
     });
+  });
+
+  // Маршрутизация по доменам для клиентов.
+  bind("vpnsrv-domains", "change", (e) => {
+    put(srvPayload(active, { domain_routing: e.target.checked }),
+      e.target.checked ? "Маршрутизация по доменам включена" : "Маршрутизация по доменам выключена");
   });
 
   // Внешний IP — по клику.

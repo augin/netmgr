@@ -39,23 +39,24 @@ type vpnClientView struct {
 
 // vpnServerView — сервер VPN в ответе API.
 type vpnServerView struct {
-	Kind         string             `json:"kind"`
-	ID           string             `json:"id"`
-	Name         string             `json:"name"`
-	Up           bool               `json:"up"`
-	Boot         bool               `json:"boot"`
-	Address      string             `json:"address"`
-	ListenPort   int                `json:"listen_port"`
-	MTU          int                `json:"mtu"`
-	EndpointHost string             `json:"endpoint_host"`
-	NatMode      string             `json:"nat_mode"`
-	LANAccess    []string           `json:"lan_access"`
-	Amnezia      *vpn.AmneziaParams `json:"amnezia,omitempty"`
-	Rx           uint64             `json:"rx"`
-	Tx           uint64             `json:"tx"`
-	Online       int                `json:"online"`
-	Clients      []vpnClientView    `json:"clients"`
-	Message      string             `json:"message,omitempty"`
+	Kind          string             `json:"kind"`
+	ID            string             `json:"id"`
+	Name          string             `json:"name"`
+	Up            bool               `json:"up"`
+	Boot          bool               `json:"boot"`
+	Address       string             `json:"address"`
+	ListenPort    int                `json:"listen_port"`
+	MTU           int                `json:"mtu"`
+	EndpointHost  string             `json:"endpoint_host"`
+	NatMode       string             `json:"nat_mode"`
+	LANAccess     []string           `json:"lan_access"`
+	DomainRouting bool               `json:"domain_routing"`
+	Amnezia       *vpn.AmneziaParams `json:"amnezia,omitempty"`
+	Rx            uint64             `json:"rx"`
+	Tx            uint64             `json:"tx"`
+	Online        int                `json:"online"`
+	Clients       []vpnClientView    `json:"clients"`
+	Message       string             `json:"message,omitempty"`
 }
 
 func validVPNKind(kind string) bool {
@@ -77,19 +78,20 @@ func (s *Server) buildServerView(kind string, t *vpn.Tunnel) vpnServerView {
 	}
 
 	view := vpnServerView{
-		Kind:         kind,
-		ID:           t.ID,
-		Name:         t.Name,
-		Up:           st.Up,
-		Boot:         vpn.EnabledAtBoot(kind, t.ID),
-		Address:      t.Address,
-		ListenPort:   t.ListenPort,
-		MTU:          t.MTU,
-		EndpointHost: meta.EndpointHost,
-		NatMode:      meta.NATModeValue(),
-		LANAccess:    append([]string{}, meta.LANAccess...),
-		Amnezia:      t.Amnezia,
-		Clients:      []vpnClientView{},
+		Kind:          kind,
+		ID:            t.ID,
+		Name:          t.Name,
+		Up:            st.Up,
+		Boot:          vpn.EnabledAtBoot(kind, t.ID),
+		Address:       t.Address,
+		ListenPort:    t.ListenPort,
+		MTU:           t.MTU,
+		EndpointHost:  meta.EndpointHost,
+		NatMode:       meta.NATModeValue(),
+		LANAccess:     append([]string{}, meta.LANAccess...),
+		DomainRouting: meta.DomainRouting,
+		Amnezia:       t.Amnezia,
+		Clients:       []vpnClientView{},
 	}
 	if view.Name == "" {
 		view.Name = t.ID
@@ -289,14 +291,15 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name         string             `json:"name"`
-		Address      string             `json:"address"`
-		ListenPort   int                `json:"listen_port"`
-		MTU          int                `json:"mtu"`
-		EndpointHost string             `json:"endpoint_host"`
-		NatMode      string             `json:"nat_mode"`
-		LANAccess    *[]string          `json:"lan_access"` // nil — не передано, [] — очистить
-		Amnezia      *vpn.AmneziaParams `json:"amnezia"`
+		Name          string             `json:"name"`
+		Address       string             `json:"address"`
+		ListenPort    int                `json:"listen_port"`
+		MTU           int                `json:"mtu"`
+		EndpointHost  string             `json:"endpoint_host"`
+		NatMode       string             `json:"nat_mode"`
+		LANAccess     *[]string          `json:"lan_access"`     // nil — не передано, [] — очистить
+		DomainRouting *bool              `json:"domain_routing"` // nil — не передано
+		Amnezia       *vpn.AmneziaParams `json:"amnezia"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -313,6 +316,15 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusBadRequest, "недопустимый режим NAT: "+natMode)
 		return
+	}
+	// Маршрутизация по доменам работает через прокси firc: без него
+	// DNS клиентов уходил бы в никуда.
+	if req.DomainRouting != nil && *req.DomainRouting {
+		if s.fircClient == nil || !s.fircClient.Available() {
+			writeError(w, http.StatusBadRequest,
+				"маршрутизация по доменам требует firc — установите его в разделе «Дополнения»")
+			return
+		}
 	}
 	// Пустой список («убрали последний сегмент») — очистка, а не
 	// «поле не передано»: отличаем по указателю.
@@ -368,6 +380,9 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.LANAccess != nil {
 		meta.LANAccess = lan // nil — очистка списка
 	}
+	if req.DomainRouting != nil {
+		meta.DomainRouting = *req.DomainRouting
+	}
 	s.cfg.VPNServers[key] = meta
 	if err := s.saveConfig(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -398,6 +413,7 @@ func (s *Server) SyncVPNAccess() error {
 	type lanKey struct{ iface, subnet string }
 	lan := map[lanKey]bool{}
 	nets := map[string]string{} // интерфейс сервера → его подсеть
+	var dnsIfaces []string
 	for _, e := range vpn.ListAll() {
 		kind := e.Kind
 		t := &e.Tunnel
@@ -422,7 +438,11 @@ func (s *Server) SyncVPNAccess() error {
 		for _, s := range meta.LANAccess {
 			lan[lanKey{t.ID, s}] = true
 		}
+		if meta.DomainRouting {
+			dnsIfaces = append(dnsIfaces, t.ID)
+		}
 	}
+	sort.Strings(dnsIfaces)
 	newFull := sortedKeys(full)
 	newInternet := sortedKeys(internet)
 	newLAN := make([]firewall.VPNLANRule, 0, len(lan))
@@ -446,13 +466,15 @@ func (s *Server) SyncVPNAccess() error {
 	if stringSlicesEqual(st.VPNNAT, newFull) &&
 		stringSlicesEqual(st.VPNNATInternet, newInternet) &&
 		lanRulesEqual(st.VPNLAN, newLAN) &&
-		vpnNetsEqual(st.VPNServers, newNets) {
+		vpnNetsEqual(st.VPNServers, newNets) &&
+		stringSlicesEqual(st.VPNDNSIfaces, dnsIfaces) {
 		return nil
 	}
 	st.VPNNAT = newFull
 	st.VPNNATInternet = newInternet
 	st.VPNLAN = newLAN
 	st.VPNServers = newNets
+	st.VPNDNSIfaces = dnsIfaces
 	return s.applyState(st)
 }
 
