@@ -3072,10 +3072,10 @@ async function openFircCatalogModal() {
   }
   const presets = data.catalog || [];
   const addedNames = new Set((state.fircGroups || []).map((g) => g.name));
-  // Составные списки каталога: «сервис входит в список».
+  // Составные списки каталога: какие сервисы они включают.
   const coveredBy = {};
   presets.forEach((p) => (p.covers || []).forEach((id) => {
-    if (!coveredBy[id]) coveredBy[id] = p.name;
+    (coveredBy[id] = coveredBy[id] || []).push({ id: p.id, name: p.name });
   }));
   const selected = new Set();
   let query = "";
@@ -3140,7 +3140,17 @@ async function openFircCatalogModal() {
       renderCatalog();
     }));
 
-    // Сетка сервисов.
+    // Сетка сервисов. Члены выбранных или добавленных списков затенены:
+    // их домены уже входят в правила группы.
+    const covered = {};
+    Object.keys(coveredBy).forEach((id) => {
+      for (const c of coveredBy[id]) {
+        if (selected.has(c.id) || addedNames.has(c.name)) {
+          covered[id] = { name: c.name, bySelected: selected.has(c.id) };
+          break;
+        }
+      }
+    });
     const q = query.trim().toLowerCase();
     const list = presets.filter((p) =>
       (!category || p.category === category) &&
@@ -3148,11 +3158,19 @@ async function openFircCatalogModal() {
     $("#fc-count", body).textContent = `${list.length} сервисов`;
     $("#fc-grid", body).innerHTML = list.map((p) => {
       const added = addedNames.has(p.name);
-      const cover = coveredBy[p.id];
-      return `<button type="button" class="preset-card ${added ? "added" : ""} ${selected.has(p.id) ? "selected" : ""}"
+      const sel = selected.has(p.id);
+      const inGroup = covered[p.id];
+      const dimmed = !added && !sel && inGroup;
+      const badge = inGroup
+        ? `в «${esc(inGroup.name)}»`
+        : (coveredBy[p.id] ? `в «${esc(coveredBy[p.id][0].name)}»` : "");
+      const badgeTitle = inGroup
+        ? (inGroup.bySelected ? "Уже входит в выбранный список" : "Уже входит в добавленный список")
+        : "Входит в составной список";
+      return `<button type="button" class="preset-card ${added ? "added" : ""} ${sel ? "selected" : ""} ${dimmed ? "covered" : ""}"
         data-preset="${esc(p.id)}" ${added ? "disabled" : ""} title="${esc(p.notice || p.name)}">
         ${added ? '<span class="preset-badge">добавлено</span>' : ""}
-        ${!added && cover ? `<span class="preset-badge preset-badge-help" title="Уже входит в составной список «${esc(cover)}»">в «${esc(cover)}»</span>` : ""}
+        ${!added && badge ? `<span class="preset-badge preset-badge-help" title="${badgeTitle} «${esc(inGroup ? inGroup.name : coveredBy[p.id][0].name)}»">${badge}</span>` : ""}
         ${p.notice ? '<span class="preset-notice" aria-label="примечание">⚠</span>' : ""}
         ${fircPresetIcon(p)}
         <span class="preset-name">${esc(p.name)}</span>
@@ -3160,7 +3178,14 @@ async function openFircCatalogModal() {
     }).join("") || '<div class="muted">Ничего не найдено</div>';
     $$("#fc-grid [data-preset]", body).forEach((card) => card.addEventListener("click", () => {
       const id = card.getAttribute("data-preset");
-      if (selected.has(id)) selected.delete(id); else selected.add(id);
+      if (selected.has(id)) {
+        selected.delete(id);
+      } else {
+        selected.add(id);
+        // Выбранный список включает своих членов — отдельно их не добавляем.
+        const p = presets.find((x) => x.id === id);
+        (p.covers || []).forEach((member) => selected.delete(member));
+      }
       renderCatalog();
     }));
 

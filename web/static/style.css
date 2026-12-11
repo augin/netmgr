@@ -880,6 +880,9 @@ th.sortable:hover { color: var(--accent); }
 .preset-card.selected { border-color: var(--accent); background: var(--accent-soft); }
 .preset-card.added { opacity: 0.55; cursor: default; }
 .preset-card.added:hover { border-color: var(--border); box-shadow: none; }
+/* Член выбранного составного списка уже входит в его правила. */
+.preset-card.covered { opacity: 0.45; }
+.preset-card.covered:hover { opacity: 1; }
 .preset-tile {
   display: block; flex: none;
   width: 40px; height: 40px;
