@@ -21,6 +21,7 @@ import (
 	"netmgr/internal/audit"
 	"netmgr/internal/auth"
 	"netmgr/internal/config"
+	"netmgr/internal/conntrack"
 	"netmgr/internal/dnsresolve"
 	"netmgr/internal/firc"
 	"netmgr/internal/firewall"
@@ -47,6 +48,11 @@ type Server struct {
 	challenges   map[string]string
 	resolver     *dnsresolve.Resolver
 	fircClient   *firc.Client
+	// monitorSnapshot — снимок потоков conntrack для мониторинга групп;
+	// в тестах подменяется.
+	monitorSnapshot func() ([]conntrack.Flow, error)
+	// fircResolve — DNS-запрос через прокси firc; в тестах подменяется.
+	fircResolve func(name string) (int, error)
 
 	mu    sync.Mutex
 	state *firewall.State
@@ -82,14 +88,16 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 			NFTBinary: cfg.NFTBinary,
 			RulesFile: cfg.RulesFile,
 		},
-		addons:     &addons.Manager{},
-		resolver:   dnsresolve.New(log.Printf),
-		fircClient: firc.New(firc.DefaultSocket),
-		audit:      logger,
-		state:      state,
-		started:    time.Now(),
-		reloader:   &certReloader{},
-		challenges: map[string]string{},
+		addons:          &addons.Manager{},
+		resolver:        dnsresolve.New(log.Printf),
+		fircClient:      firc.New(firc.DefaultSocket),
+		monitorSnapshot: conntrack.Snapshot,
+		fircResolve:     fircResolveDefault,
+		audit:           logger,
+		state:           state,
+		started:         time.Now(),
+		reloader:        &certReloader{},
+		challenges:      map[string]string{},
 	}
 	s.sessions.SetCredentials(cfg.Username, cfg.PasswordHash)
 	s.applier.OnChange = func(action, detail string) {
@@ -288,6 +296,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/firc/groups/{id}/rules", authed(s.handleFircRuleCreate))
 	mux.Handle("PUT /api/firc/groups/{id}/rules/{rule}", authed(s.handleFircRuleUpdate))
 	mux.Handle("DELETE /api/firc/groups/{id}/rules/{rule}", authed(s.handleFircRuleDelete))
+	mux.Handle("GET /api/firc/monitor", authed(s.handleFircMonitor))
+	mux.Handle("GET /api/firc/dnsstats", authed(s.handleFircDNSStats))
+	mux.Handle("POST /api/firc/check", authed(s.handleFircCheck))
 	mux.Handle("GET /api/firc/catalog", authed(s.handleFircCatalog))
 	mux.Handle("POST /api/firc/catalog/add", authed(s.handleFircCatalogAdd))
 	mux.Handle("GET /api/firc/events", authed(s.handleFircEvents))

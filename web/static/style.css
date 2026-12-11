@@ -900,3 +900,24 @@ th.sortable:hover { color: var(--accent); }
 .catalog-foot { display: flex; align-items: flex-end; gap: 12px; }
 .catalog-foot .field { min-width: 240px; }
 .catalog-foot .help { flex: 1; color: var(--text-dim); font-size: 12px; padding-bottom: 4px; }
+
+/* ---------- мониторинг маршрутизации по доменам ---------- */
+.dot-ok { background: var(--ok); }
+.dot-pulse { animation: mon-pulse 1.6s ease-in-out infinite; }
+@keyframes mon-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.mon-groups { display: flex; flex-direction: column; gap: 8px; }
+.mon-group {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--card);
+}
+.mon-group strong { min-width: 170px; }
+.mon-stat { color: var(--text-dim); }
+.check-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.check-row input {
+  height: 34px; padding: 0 10px; width: 280px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--card); color: var(--text); font-size: 13.5px;
+}
+.check-row input:focus { outline: none; border-color: var(--accent); }
+.check-result { margin-top: 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

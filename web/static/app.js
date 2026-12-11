@@ -10,6 +10,10 @@ const state = {
   vpnServerTab: null,
   fircTab: "groups",
   fircSince: 0,
+  fircMonView: "overview",
+  fircMonPaused: false,
+  fircMonTimer: null,
+  fircMon: null,
   timer: null,
 };
 
@@ -2706,7 +2710,7 @@ const FIRC_RULE_TYPES = [
 ];
 
 function fircTabs() {
-  const tabs = [["groups", "Группы"], ["journal", "Журнал"], ["status", "Состояние"]];
+  const tabs = [["monitor", "Мониторинг"], ["groups", "Группы"], ["journal", "Журнал"], ["status", "Состояние"]];
   return `<div class="tabs">${tabs.map(([id, label]) =>
     `<button class="${state.fircTab === id ? "active" : ""}" data-fircTab="${id}" type="button">${label}</button>`).join("")}</div>`;
 }
@@ -2733,6 +2737,7 @@ async function renderFirc() {
     return;
   }
   if (!st.socket) {
+    stopFircMonitorPolling();
     $("#view").innerHTML = `
       ${fircTabs()}
       <div class="alert alert-warn">Демон firc не запущен или не установлен.
@@ -2740,12 +2745,14 @@ async function renderFirc() {
     bindFircTabs();
     return;
   }
-  const body = state.fircTab === "journal" ? await fircJournalHTML()
+  const body = state.fircTab === "monitor" ? await fircMonitorHTML()
+    : state.fircTab === "journal" ? await fircJournalHTML()
     : state.fircTab === "status" ? fircStatusHTML(st)
     : await fircGroupsHTML();
   $("#view").innerHTML = `${fircTabs()}<div id="job-slot"></div>${body}`;
   bindFircTabs();
   bindFircActions();
+  if (state.fircTab === "monitor") startFircMonitorPolling(); else stopFircMonitorPolling();
 }
 
 function bindFircTabs() {
@@ -2855,6 +2862,10 @@ function bindFircActions() {
   const bind = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
   bind("firc-add", () => openFircGroupModal(null));
   bind("firc-catalog", openFircCatalogModal);
+  if (state.fircTab === "monitor") {
+    bindFircMonHead();
+    bindFircMonBody();
+  }
   bind("firc-restart", () => confirmDialog("Перезапуск firc",
     "Перезапустить демон firc? Маршрутизация доменов будет недоступна несколько секунд.",
     () => act(() => api("/api/firc/restart", { method: "POST", body: {} }), "firc перезапускается")));
@@ -3202,6 +3213,288 @@ async function openFircCatalogModal() {
     renderCatalog();
   });
   renderCatalog();
+}
+
+/* ---------- мониторинг firc ---------- */
+
+const FIRC_MON_VIEWS = [
+  ["overview", "Обзор"],
+  ["sources", "Источники"],
+  ["events", "События"],
+  ["counters", "Счётчики"],
+];
+
+// Коды ответов DNS для проверки домена.
+const FIRC_RCODES = {
+  0: "NOERROR", 1: "FORMERR", 2: "SERVFAIL", 3: "NXDOMAIN",
+  4: "NOTIMP", 5: "REFUSED",
+};
+
+// Быстрые домены для проверки маршрута.
+const FIRC_CHECK_CHIPS = ["youtube.com", "t.me", "chatgpt.com", "github.com", "gemini.google.com", "2ip.io"];
+
+// Опрос мониторинга: пока вкладка открыта, снимки обновляются сами.
+function startFircMonitorPolling() {
+  if (state.fircMonTimer || state.fircMonPaused) return;
+  state.fircMonTimer = setInterval(refreshFircMonitor, 5000);
+}
+
+function stopFircMonitorPolling() {
+  if (state.fircMonTimer) {
+    clearInterval(state.fircMonTimer);
+    state.fircMonTimer = null;
+  }
+}
+
+// Часы из unix-времени.
+function fmtClock(at) {
+  return new Date((at || Date.now() / 1000) * 1000).toLocaleTimeString("ru-RU");
+}
+
+// Шапка мониторинга: состояние опроса, соединения и кнопки.
+function fircMonHeadHTML() {
+  const ok = state.fircMon && state.fircMon.ok;
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Мониторинг <span class="dot ${state.fircMonPaused ? "" : "dot-pulse"}"></span></h2>
+          <p>
+            <span id="firc-mon-total">Активные соединения: ${ok ? state.fircMon.total : "—"}</span>
+            · <span class="muted" id="firc-mon-updated">${ok ? "Обновлено " + fmtClock(state.fircMon.at) : "ещё не обновлялся"}</span>
+          </p>
+        </div>
+        <div class="row">
+          <button class="btn btn-sm" id="firc-mon-pause" type="button">${state.fircMonPaused ? "Продолжить" : "Пауза"}</button>
+          <button class="btn btn-sm" id="firc-mon-refresh" type="button">Обновить</button>
+        </div>
+      </div>
+      <div class="seg" id="firc-mon-views">
+        ${FIRC_MON_VIEWS.map(([id, label]) =>
+          `<button class="${state.fircMonView === id ? "active" : ""}" data-monview="${id}" type="button">${label}</button>`).join("")}
+      </div>
+    </div>`;
+}
+
+async function fircMonitorHTML() {
+  try {
+    state.fircMon = await api("/api/firc/monitor");
+  } catch (err) {
+    state.fircMon = null;
+  }
+  return `${fircMonHeadHTML()}<div id="firc-mon-body">${await fircMonViewHTML()}</div>`;
+}
+
+// Содержимое вкладки мониторинга по выбранному разделу.
+async function fircMonViewHTML() {
+  if (state.fircMonView === "events") return fircJournalHTML();
+  if (state.fircMonView === "counters") return fircMonCountersHTML();
+  const data = state.fircMon;
+  if (!data || !data.ok) {
+    return `<div class="panel"><div class="alert alert-warn">Потоки conntrack недоступны: ${esc((data && data.error) || "нет данных")}</div></div>`;
+  }
+  return state.fircMonView === "sources" ? fircMonSourcesHTML(data) : fircMonOverviewHTML(data);
+}
+
+// Обзор: соединения и трафик по группам маршрутизации.
+function fircMonOverviewHTML(data) {
+  const rows = (data.groups || []).map((g) => `
+    <div class="mon-group">
+      <span class="dot ${g.live ? "dot-ok" : ""}"></span>
+      <strong>${esc(g.name)}</strong>
+      <span class="muted small mono">${esc(g.active || g.interface || "—")}</span>
+      <span class="mon-stat">Соединения: ${g.conns}</span>
+      <span class="mono small">↓${fmtBytes(g.bytesIn)} ↑${fmtBytes(g.bytesOut)}</span>
+    </div>`).join("");
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Группы маршрутизации</h2>
+        <p>Соединения и трафик по группам firc — ↓ загрузка, ↑ выгрузка</p></div>
+      </div>
+      <div class="mon-groups">${rows || '<div class="muted">Групп нет</div>'}</div>
+      <p class="muted small">Соединения — по последнему снимку. Проверка домена показывает выбор маршрута,
+        а не скорость или доступность сайта.</p>
+    </div>
+    ${fircCheckHTML()}`;
+}
+
+// Проверить маршрут домена: какой путь выбрал firc.
+function fircCheckHTML() {
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Какой маршрут выбран для домена</h2>
+        <p>Запрос идёт через DNS-прокси firc, ответ — из его журнала</p></div>
+      </div>
+      <div class="check-row">
+        <input type="text" id="firc-check-name" placeholder="Например, youtube.com" aria-label="Домен для проверки маршрута">
+        <button class="btn btn-primary btn-sm" id="firc-check-run" type="button">Проверить</button>
+        ${FIRC_CHECK_CHIPS.map((d) => `<button class="btn btn-sm" data-check-domain="${esc(d)}" type="button">${esc(d)}</button>`).join("")}
+      </div>
+      <div class="check-result" id="firc-check-result"></div>
+    </div>`;
+}
+
+// Источники: какие клиенты и в какие группы гонят трафик.
+function fircMonSourcesHTML(data) {
+  const byIp = {};
+  (data.groups || []).forEach((g) => (g.sources || []).forEach((src) => {
+    const row = byIp[src.ip] || (byIp[src.ip] = { ip: src.ip, conns: 0, bytesIn: 0, bytesOut: 0, groups: [] });
+    row.conns += src.conns;
+    row.bytesIn += src.bytesIn;
+    row.bytesOut += src.bytesOut;
+    row.groups.push(`${g.name}: ${src.conns}`);
+  }));
+  const rows = Object.values(byIp).sort((a, b) => b.conns - a.conns).map((src) => `
+    <tr>
+      <td class="mono">${esc(src.ip)}</td>
+      <td>${src.conns}</td>
+      <td class="mono small">↓${fmtBytes(src.bytesIn)} ↑${fmtBytes(src.bytesOut)}</td>
+      <td class="small">${esc(src.groups.join(", "))}</td>
+    </tr>`).join("");
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Источники</h2><p>Клиенты, чьи соединения идут через группы firc</p></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Клиент</th><th>Соединения</th><th>Трафик</th><th>Группы</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="4" class="muted">Активных соединений через группы нет</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+// Счётчики: DNS-запросы за сутки из firc.
+async function fircMonCountersHTML() {
+  let d;
+  try {
+    d = await api("/api/firc/dnsstats?limit=50");
+  } catch (err) {
+    return `<div class="panel"><div class="alert alert-err">${esc(err.message)}</div></div>`;
+  }
+  if (!d.enabled) {
+    return `<div class="panel"><div class="alert alert-warn">Счётчики DNS выключены в настройках firc (app.dnsProxy.disableStats).</div></div>`;
+  }
+  const rows = (d.rows || []).map((row) => `
+    <tr>
+      <td class="mono">${esc(row.name)}</td>
+      <td>${row.queries}</td>
+      <td>${row.blocked || 0}</td>
+      <td>${row.owner ? esc(row.owner.name) + (row.owner.interface ? ` <span class="muted small">(${esc(row.owner.interface)})</span>` : "") : '<span class="muted">напрямую</span>'}</td>
+      <td class="small">${(row.clients || []).map((c) => esc(c.address) + " — " + c.queries).join(", ")}</td>
+      <td class="mono small">${fmtClock(row.last)}</td>
+    </tr>`).join("");
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Счётчики DNS</h2>
+        <p>Запросов: ${d.queries} · заблокировано: ${d.blocked || 0} · доменов: ${d.domains} · за сутки</p></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Домен</th><th>Запросов</th><th>Блок</th><th>Маршрут</th><th>Клиенты</th><th>Последний</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="6" class="muted">Запросов пока нет</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+// Обновление мониторинга: новый снимок и перерисовка раздела.
+async function refreshFircMonitor() {
+  if (state.fircTab !== "monitor") {
+    stopFircMonitorPolling();
+    return;
+  }
+  const input = $("#firc-check-name");
+  const keep = input ? input.value : "";
+  const focused = input && document.activeElement === input;
+  try {
+    state.fircMon = await api("/api/firc/monitor");
+  } catch (err) {
+    return;
+  }
+  const total = $("#firc-mon-total");
+  const updated = $("#firc-mon-updated");
+  if (total && state.fircMon.ok) total.textContent = `Активные соединения: ${state.fircMon.total}`;
+  if (updated && state.fircMon.ok) updated.textContent = `Обновлено ${fmtClock(state.fircMon.at)}`;
+  const body = $("#firc-mon-body");
+  if (body) {
+    body.innerHTML = await fircMonViewHTML();
+    bindFircMonBody();
+  }
+  const next = $("#firc-check-name");
+  if (next && keep) next.value = keep;
+  if (focused && next) next.focus();
+}
+
+// Проверка маршрута домена.
+async function fircCheckSubmit() {
+  const name = $("#firc-check-name").value.trim();
+  const out = $("#firc-check-result");
+  if (!name) {
+    toast("Укажите домен", "err");
+    return;
+  }
+  out.innerHTML = '<span class="muted">Проверяем…</span>';
+  try {
+    const d = await api("/api/firc/check", { method: "POST", body: { name } });
+    out.innerHTML = fircCheckResultHTML(d);
+  } catch (err) {
+    out.innerHTML = `<span class="badge badge-err">${esc(err.message)}</span>`;
+  }
+}
+
+// Результат проверки домена: решение демона и маршрут.
+function fircCheckResultHTML(d) {
+  const parts = [];
+  if (d.rcode) {
+    parts.push(`<span class="badge badge-warn">DNS: ${esc(FIRC_RCODES[d.rcode] || d.rcode)}</span>`);
+  }
+  if (d.decision === "issued" && d.group) {
+    parts.push(`<span class="badge badge-up"><span class="dot"></span>Маршрут: ${esc(d.group.name)}${d.interface ? ` (${esc(d.interface)})` : ""}</span>`);
+    if (d.fake) parts.push(`<span class="muted small mono">адрес ${esc(d.fake)}</span>`);
+    if ((d.reals || []).length) parts.push(`<span class="muted small">реальные: ${d.reals.map(esc).join(", ")}</span>`);
+  } else if (d.decision) {
+    parts.push(d.decision === "no-match"
+      ? '<span class="badge badge-down">Напрямую — группа не выбрана</span>'
+      : `<span class="badge badge-down">${esc(d.decision)}</span>`);
+  } else {
+    parts.push(`<span class="muted">Демон не записал решение по домену ${esc(d.name)}</span>`);
+  }
+  return parts.join(" ");
+}
+
+// Привязка кнопок шапки мониторинга.
+function bindFircMonHead() {
+  bind("firc-mon-pause", () => {
+    state.fircMonPaused = !state.fircMonPaused;
+    if (state.fircMonPaused) stopFircMonitorPolling();
+    else startFircMonitorPolling();
+    render();
+  });
+  bind("firc-mon-refresh", () => refreshFircMonitor());
+  $$("#firc-mon-views [data-monview]").forEach((btn) => btn.addEventListener("click", () => {
+    state.fircMonView = btn.getAttribute("data-monview");
+    render();
+  }));
+}
+
+// Привязка действий внутри раздела мониторинга.
+function bindFircMonBody() {
+  const run = $("#firc-check-run");
+  if (run) run.addEventListener("click", fircCheckSubmit);
+  const name = $("#firc-check-name");
+  if (name) name.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") fircCheckSubmit();
+  });
+  $$("[data-check-domain]").forEach((btn) => btn.addEventListener("click", () => {
+    const input = $("#firc-check-name");
+    if (input) input.value = btn.getAttribute("data-check-domain");
+    fircCheckSubmit();
+  }));
 }
 
 /* ================= Маршрутизация и NAT ================= */
@@ -4601,6 +4894,7 @@ async function render() {
   }
   stopTrafficPolling();
   stopAddonsPolling();
+  stopFircMonitorPolling();
   setChrome(true);
   const path = (location.hash || "#/dashboard").slice(1);
   const page = routes[path] || routes["/dashboard"];

@@ -193,6 +193,14 @@ func (c *Client) Events(since int) (map[string]any, error) {
 	return doc, err
 }
 
+// DNSStats возвращает счётчики DNS-запросов за сутки; query передаёт
+// параметры страницы и фильтра как есть.
+func (c *Client) DNSStats(query url.Values) (map[string]any, error) {
+	var doc map[string]any
+	err := c.do("GET", "/system/dnsstats", query, nil, &doc)
+	return doc, err
+}
+
 // Restart перезапускает демон.
 func (c *Client) Restart() error {
 	return c.do("POST", "/system/restart", nil, nil, nil)
