@@ -71,7 +71,7 @@ func TestClientConf(t *testing.T) {
 	peer := vpn.Peer{PublicKey: "PUB", AllowedIPs: "192.0.2.2/32"}
 	mc := config.VPNClientMeta{Name: "phone", PrivateKey: clientPriv}
 
-	conf, err := clientConf(tun, peer, mc, false, "vpn.example.com")
+	conf, err := clientConf(tun, peer, mc, false, "vpn.example.com", false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestClientConf(t *testing.T) {
 	}
 
 	// С NAT клиент получает полный туннель.
-	confNat, err := clientConf(tun, peer, mc, true, "vpn.example.com")
+	confNat, err := clientConf(tun, peer, mc, true, "vpn.example.com", false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,5 +130,50 @@ func TestResolveEndpoint(t *testing.T) {
 	// Ничего нет — ошибка.
 	if _, err := resolveEndpoint("  ", ""); err == nil {
 		t.Error("ожидалась ошибка без хоста и без внешнего IP")
+	}
+}
+
+func TestClientConfDomainRouting(t *testing.T) {
+	serverPriv, _, err := vpn.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPriv, _, err := vpn.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun := &vpn.Tunnel{ID: "nwg1", Name: "Тест", PrivateKey: serverPriv,
+		Address: "172.19.6.1/24", ListenPort: 51820}
+	peer := vpn.Peer{PublicKey: "PUB", AllowedIPs: "172.19.6.2/32"}
+	mc := config.VPNClientMeta{Name: "Клиент", PrivateKey: clientPriv}
+
+	// Без маршрутизации по доменам — как раньше.
+	conf, err := clientConf(tun, peer, mc, false, "vpn.example.com", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(conf, "DNS =") || strings.Contains(conf, "198.18.0.0/15") {
+		t.Errorf("конфиг без опции изменился:\n%s", conf)
+	}
+
+	// С маршрутизацией по доменам: DNS роутера и маршрут на пул fake-ip.
+	conf, err = clientConf(tun, peer, mc, false, "vpn.example.com", true, "198.18.0.0/15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(conf, "DNS = 172.19.6.1") {
+		t.Errorf("нет DNS роутера:\n%s", conf)
+	}
+	if !strings.Contains(conf, "AllowedIPs = 172.19.6.0/24, 198.18.0.0/15") {
+		t.Errorf("нет маршрута на пул fake-ip:\n%s", conf)
+	}
+
+	// При полном туннеле (NAT) маршрут на пул избыточен.
+	conf, err = clientConf(tun, peer, mc, true, "vpn.example.com", true, "198.18.0.0/15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(conf, "AllowedIPs = 0.0.0.0/0") || strings.Contains(conf, "198.18.0.0/15") {
+		t.Errorf("полный туннель должен покрывать пул:\n%s", conf)
 	}
 }

@@ -42,7 +42,8 @@ func (s *Server) clientConfText(kind, id, pub string) (string, int, error) {
 		return "", http.StatusBadRequest, err
 	}
 	conf, err := clientConf(t, *peer, mc,
-		meta.NATModeValue() != config.VPNNATModeNone, host)
+		meta.NATModeValue() != config.VPNNATModeNone, host,
+		meta.DomainRouting, s.fakeIPPool())
 	if err != nil {
 		return "", http.StatusInternalServerError, err
 	}
@@ -125,7 +126,11 @@ func (s *Server) handleVPNClientQR(w http.ResponseWriter, r *http.Request) {
 }
 
 // clientConf собирает .conf клиента из конфигурации сервера.
-func clientConf(t *vpn.Tunnel, peer vpn.Peer, mc config.VPNClientMeta, nat bool, host string) (string, error) {
+// clientConf собирает .conf клиента. При включённой маршрутизации по
+// доменам клиент получает DNS роутера и маршрут на пул fake-ip: без
+// них трафик к доменам групп уходит мимо туннеля (например, по Wi-Fi).
+func clientConf(t *vpn.Tunnel, peer vpn.Peer, mc config.VPNClientMeta, nat bool, host string,
+	domainRouting bool, fakePool string) (string, error) {
 	serverPub, err := vpn.PublicFromPrivate(t.PrivateKey)
 	if err != nil || serverPub == "" {
 		return "", fmt.Errorf("не удалось вычислить публичный ключ сервера")
@@ -146,12 +151,20 @@ func clientConf(t *vpn.Tunnel, peer vpn.Peer, mc config.VPNClientMeta, nat bool,
 	}
 	if nat {
 		allowed = "0.0.0.0/0"
+	} else if domainRouting && strings.TrimSpace(fakePool) != "" {
+		// Адреса из пула firc должны уходить через туннель — иначе
+		// клиент пошлёт их, например, в Wi-Fi сеть.
+		allowed += ", " + strings.TrimSpace(fakePool)
 	}
+	serverIP := strings.SplitN(t.Address, "/", 2)[0]
 
 	var b strings.Builder
 	b.WriteString("[Interface]\n")
 	fmt.Fprintf(&b, "PrivateKey = %s\n", mc.PrivateKey)
 	fmt.Fprintf(&b, "Address = %s/%d\n", ip, prefix)
+	if domainRouting && serverIP != "" {
+		fmt.Fprintf(&b, "DNS = %s\n", serverIP)
+	}
 	if t.MTU > 0 {
 		fmt.Fprintf(&b, "MTU = %d\n", t.MTU)
 	}
@@ -201,4 +214,18 @@ func pathEscapeUTF8(s string) string {
 		fmt.Fprintf(&b, "%%%02X", []byte(string(r)))
 	}
 	return b.String()
+}
+
+// fakeIPPool — пул фейковых адресов firc (маршрутизация по доменам).
+func (s *Server) fakeIPPool() string {
+	if s.fircClient != nil {
+		if doc, err := s.fircClient.Settings(); err == nil {
+			if inner, ok := doc["settings"].(map[string]any); ok {
+				if v, _ := inner["app.addressPool.v4.pool"].(string); strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			}
+		}
+	}
+	return "198.18.0.0/15"
 }
