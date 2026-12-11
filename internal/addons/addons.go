@@ -126,6 +126,15 @@ func List() []Addon {
 			Binaries:    []string{"qrencode"},
 		},
 		{
+			ID:          "firc",
+			Name:        "firc — маршрутизация по доменам",
+			Description: "Точечная маршрутизация трафика по доменным именам: группы доменов направляются в туннели и интерфейсы. Демон fircd, веб-интерфейс на порту 666",
+			Method:      MethodAPT,
+			Packages:    []string{"firc"},
+			Binaries:    []string{"fircd"},
+			Note:        "Пакет из репозитория deb.augin.ru. При установке репозиторий подключается автоматически: ключ и список источника, как в документации firc.",
+		},
+		{
 			ID:          "resolvconf",
 			Name:        "resolvconf",
 			Description: "DNS в туннелях: строка DNS= в конфигурации wg-quick требует утилиту resolvconf (пакет openresolv). Без неё DNS-серверы туннеля пропускаются",
@@ -382,8 +391,20 @@ func script(addon Addon, action string) string {
 	if action == "remove" {
 		return "set -x\n" + apt("remove -y "+pkgs)
 	}
-	return "set -x\n" + apt("update") + "\n" + apt("install -y --no-install-recommends "+pkgs)
+	prefix := ""
+	if addon.ID == "firc" {
+		prefix = scriptAuginRepo + "\n"
+	}
+	return "set -x\n" + prefix + apt("update") + "\n" + apt("install -y --no-install-recommends "+pkgs)
 }
+
+// scriptAuginRepo подключает репозиторий deb.augin.ru (пакеты firc),
+// если на системе его ещё нет. Шаги — как в документации firc.
+const scriptAuginRepo = `if ! grep -rqs "deb.augin.ru" /etc/apt/sources.list /etc/apt/sources.list.d/; then
+  apt-get -o APT::Sandbox::User=root install -y --no-install-recommends ca-certificates curl gnupg
+  curl -fsSL http://deb.augin.ru/signing-key.gpg | gpg --dearmor -o /usr/share/keyrings/augin.gpg
+  echo "deb [signed-by=/usr/share/keyrings/augin.gpg] http://deb.augin.ru/ stable main" > /etc/apt/sources.list.d/augin.list
+fi`
 
 // BinaryPath возвращает путь к утилите (для отладки).
 func BinaryPath(name string) string {

@@ -15,6 +15,7 @@ import (
 	"netmgr/internal/audit"
 	"netmgr/internal/auth"
 	"netmgr/internal/config"
+	"netmgr/internal/firc"
 	"netmgr/internal/firewall"
 	"netmgr/internal/vpn"
 )
@@ -78,6 +79,9 @@ func newTestEnv(t *testing.T) *testEnv {
 	client := ts.Client()
 	client.Jar = jar
 	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+
+	// Демон firc тестам не нужен: сокет не существует, если тест не поднимает свой.
+	srv.fircClient = firc.New(filepath.Join(dir, "firc.sock"))
 
 	env := &testEnv{t: t, srv: srv, ts: ts, client: client, dir: dir}
 	status, body := env.raw("POST", "/api/login", map[string]string{

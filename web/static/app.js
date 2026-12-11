@@ -8,6 +8,8 @@ const state = {
   activeJob: null,
   fwTab: "rules",
   vpnServerTab: null,
+  fircTab: "groups",
+  fircSince: 0,
   timer: null,
 };
 
@@ -2690,6 +2692,326 @@ function openVpnClientModal(s, client) {
   ]);
 }
 
+
+/* ================= Маршрутизация по доменам (firc) ================= */
+
+const FIRC_RULE_TYPES = [
+  ["domain", "Домен (точно)"],
+  ["namespace", "Домен и поддомены"],
+  ["wildcard", "Шаблон с * и ?"],
+  ["regex", "Регулярное выражение"],
+  ["subnet", "Подсеть IPv4"],
+  ["subnet6", "Подсеть IPv6"],
+];
+
+function fircTabs() {
+  const tabs = [["groups", "Группы"], ["journal", "Журнал"], ["status", "Состояние"]];
+  return `<div class="tabs">${tabs.map(([id, label]) =>
+    `<button class="${state.fircTab === id ? "active" : ""}" data-fircTab="${id}" type="button">${label}</button>`).join("")}</div>`;
+}
+
+function fircIfaceTitle(iface) {
+  const role = { tunnel: "туннель", wan: "WAN", lan: "LAN", other: "" }[iface.role] || "";
+  return role ? `${iface.id} (${role})` : iface.id;
+}
+
+// Поля группы, которые можно отправить при изменении (без служебных полей).
+function fircGroupPayload(g, over) {
+  const keep = ["name", "interface", "enable", "cloudflare", "resolve", "devices", "icon", "block"];
+  const out = {};
+  keep.forEach((k) => { if (g[k] !== undefined) out[k] = g[k]; });
+  return Object.assign(out, over || {});
+}
+
+async function renderFirc() {
+  let st;
+  try {
+    st = await api("/api/firc/status");
+  } catch (err) {
+    $("#view").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+    return;
+  }
+  if (!st.socket) {
+    $("#view").innerHTML = `
+      ${fircTabs()}
+      <div class="alert alert-warn">Демон firc не запущен или не установлен.
+        Установите его в разделе <a href="#/admin">Управление → Дополнения</a>.</div>`;
+    bindFircTabs();
+    return;
+  }
+  const body = state.fircTab === "journal" ? await fircJournalHTML()
+    : state.fircTab === "status" ? fircStatusHTML(st)
+    : await fircGroupsHTML();
+  $("#view").innerHTML = `${fircTabs()}<div id="job-slot"></div>${body}`;
+  bindFircTabs();
+  bindFircActions();
+}
+
+function bindFircTabs() {
+  $$("[data-fircTab]").forEach((btn) => btn.addEventListener("click", () => {
+    state.fircTab = btn.getAttribute("data-fircTab");
+    render();
+  }));
+}
+
+async function fircGroupsHTML() {
+  const [groups, ifaces] = await Promise.all([api("/api/firc/groups"), api("/api/firc/interfaces")]);
+  state.fircIfaces = ifaces.interfaces || [];
+  const rows = (groups.groups || []).map((g) => {
+    const rules = g.rules || [];
+    const state_ = g.live ? '<span class="badge badge-up"><span class="dot"></span>работает</span>'
+      : `<span class="badge badge-down">${esc(g.liveReason || "не активна")}</span>`;
+    return `
+      <tr>
+        <td>
+          <label class="switch sm" title="Включить или выключить группу">
+            <input type="checkbox" data-firc-toggle="${esc(g.id)}" ${g.enable ? "checked" : ""}>
+            <span class="slider"></span>
+          </label>
+        </td>
+        <td><strong>${esc(g.name)}</strong><div class="muted small mono">${esc(g.id)}</div></td>
+        <td class="mono">${esc(g.active || g.interface || "—")}</td>
+        <td>${state_}</td>
+        <td>${rules.length} <span class="muted small">(${rules.filter((r) => r.enable).length} вкл.)</span></td>
+        <td>
+          <div class="row icon-actions">
+            <button class="btn btn-sm" data-firc-rules="${esc(g.id)}" type="button">Правила</button>
+            <button class="btn btn-sm" data-firc-edit="${esc(g.id)}" type="button">Изменить</button>
+            <button class="btn-icon btn-icon-danger" data-firc-del="${esc(g.id)}" type="button" title="Удалить">${SVG_DELETE}</button>
+          </div>
+        </td>
+      </tr>`;
+  }).join("");
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Группы маршрутизации</h2>
+          <p>Домены группы направляются через выбранный интерфейс или туннель. Группы и правила хранятся в firc.</p>
+        </div>
+        <button class="btn btn-primary" id="firc-add" type="button">Добавить группу</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-switch"></th><th>Название</th><th>Интерфейс</th><th>Состояние</th><th>Правил</th><th></th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="6" class="muted">Групп нет — нажмите «Добавить группу»</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+async function fircJournalHTML() {
+  const data = await api(`/api/firc/events?since=${state.fircSince || 0}`);
+  const events = (data.events || []).slice(-200).reverse();
+  if (data.next) state.fircSince = data.next;
+  const rows = events.map((e) => `
+    <tr>
+      <td class="mono small">${esc(new Date(e.at * 1000).toLocaleTimeString("ru-RU"))}</td>
+      <td>${esc(e.kind)}</td>
+      <td><span class="badge ${e.level === "error" ? "badge-err" : e.level === "warn" ? "badge-warn" : ""}">${esc(e.level)}</span></td>
+      <td>${esc(e.message)}${e.name ? ` <span class="muted">· ${esc(e.name)}</span>` : ""}${e.client ? ` <span class="muted mono">· ${esc(e.client)}</span>` : ""}</td>
+      <td class="mono small">${esc(e.decision || "")}</td>
+    </tr>`).join("");
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Журнал firc</h2><p>События демона и решения по DNS-запросам</p></div>
+        <button class="btn" id="firc-journal-reset" type="button">Сбросить курсор</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Время</th><th>Тип</th><th>Уровень</th><th>Событие</th><th>Решение</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="5" class="muted">Событий пока нет</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function fircStatusHTML(st) {
+  const s = st.settings || {};
+  const dns = st.dns_proxy || {};
+  const nf = st.netfilter || {};
+  const pending = (s.pendingRestart || []).length;
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Состояние firc</h2><p>Демон fircd, сокет /run/firc/firc.sock</p></div>
+        <button class="btn btn-danger" id="firc-restart" type="button">Перезапустить firc</button>
+      </div>
+      <div class="kv">
+        <div class="kv-row"><span class="k">DNS-прокси</span><span class="v">${dns.listening ? "слушает порт " + esc(dns.port) : esc(dns.error || "не слушает")}</span></div>
+        <div class="kv-row"><span class="k">Правила netfilter</span><span class="v">${nf.ok ? "записаны" : esc(nf.error || "не записаны")}</span></div>
+        <div class="kv-row"><span class="k">Ожидают перезапуска</span><span class="v">${pending ? esc((s.pendingRestart || []).join(", ")) : "нет"}</span></div>
+      </div>
+    </div>`;
+}
+
+function bindFircActions() {
+  const bind = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
+  bind("firc-add", () => openFircGroupModal(null));
+  bind("firc-restart", () => confirmDialog("Перезапуск firc",
+    "Перезапустить демон firc? Маршрутизация доменов будет недоступна несколько секунд.",
+    () => act(() => api("/api/firc/restart", { method: "POST", body: {} }), "firc перезапускается")));
+  bind("firc-journal-reset", () => { state.fircSince = 0; render(); });
+
+  $$("[data-firc-toggle]").forEach((chk) => chk.addEventListener("change", () => {
+    const id = chk.getAttribute("data-firc-toggle");
+    act(() => api(`/api/firc/groups/${encodeURIComponent(id)}`, {
+      method: "PUT", body: { enable: chk.checked },
+    }), chk.checked ? "Группа включена" : "Группа выключена");
+  }));
+  $$("[data-firc-edit]").forEach((btn) => btn.addEventListener("click", async () => {
+    const id = btn.getAttribute("data-firc-edit");
+    const g = await fircFindGroup(id);
+    if (g) openFircGroupModal(g);
+  }));
+  $$("[data-firc-rules]").forEach((btn) => btn.addEventListener("click", async () => {
+    const id = btn.getAttribute("data-firc-rules");
+    const g = await fircFindGroup(id);
+    if (g) openFircRulesModal(g);
+  }));
+  $$("[data-firc-del]").forEach((btn) => btn.addEventListener("click", async () => {
+    const id = btn.getAttribute("data-firc-del");
+    const g = await fircFindGroup(id);
+    confirmDialog("Удаление группы",
+      `Удалить группу «${g ? g.name : id}» и все её правила из firc?`,
+      () => act(() => api(`/api/firc/groups/${encodeURIComponent(id)}`, { method: "DELETE" }), "Группа удалена"));
+  }));
+}
+
+async function fircFindGroup(id) {
+  const data = await api("/api/firc/groups");
+  return (data.groups || []).find((g) => g.id === id) || null;
+}
+
+// Форма группы: создание и изменение.
+function openFircGroupModal(group) {
+  const isNew = !group;
+  const g = group || { name: "", interface: "", enable: true };
+  const ifaces = state.fircIfaces || [];
+  const options = ifaces.map((i) =>
+    `<option value="${esc(i.id)}" ${i.id === g.interface ? "selected" : ""}>${esc(fircIfaceTitle(i))}</option>`).join("");
+  const body = el(`<div class="form-grid">
+    ${fld("fg-name", "Название", g.name || "", { help: "Например: AI-сервисы" })}
+    <div class="field">
+      <select id="fg-iface">${options || '<option value="">нет интерфейсов</option>'}</select>
+      <label for="fg-iface">Интерфейс назначения</label>
+      <div class="help">Туннель или интерфейс, через который пойдут домены группы</div>
+    </div>
+    ${chk("fg-enable", "Группа включена", g.enable)}
+  </div>`);
+  openModal(isNew ? "Новая группа" : `Группа «${g.name}»`, body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: isNew ? "Создать" : "Сохранить",
+      primary: true,
+      onClick: async (root) => {
+        const payload = {
+          name: $("#fg-name", root).value.trim(),
+          interface: $("#fg-iface", root).value,
+          enable: $("#fg-enable", root).checked,
+        };
+        if (!payload.name) { toast("Укажите название группы", "err"); return; }
+        if (!payload.interface) { toast("Выберите интерфейс", "err"); return; }
+        const body = isNew ? payload : fircGroupPayload(g, payload);
+        try {
+          if (isNew) {
+            await api("/api/firc/groups", { method: "POST", body });
+          } else {
+            await api(`/api/firc/groups/${encodeURIComponent(g.id)}`, { method: "PUT", body });
+          }
+          closeModal();
+          toast(isNew ? "Группа создана" : "Группа сохранена");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+}
+
+// Правила группы: список, добавление, включение и удаление.
+async function openFircRulesModal(group) {
+  const fresh = (await fircFindGroup(group.id)) || group;
+  const rules = fresh.rules || [];
+  const rows = rules.map((r) => `
+    <tr>
+      <td>
+        <label class="switch sm"><input type="checkbox" data-rule-on="${esc(r.id)}" ${r.enable ? "checked" : ""}><span class="slider"></span></label>
+      </td>
+      <td class="mono small">${esc(r.type)}</td>
+      <td class="mono">${esc(r.rule)}</td>
+      <td class="muted small">${esc(r.comment || "")}</td>
+      <td><button class="btn-icon btn-icon-danger" data-rule-del="${esc(r.id)}" type="button" title="Удалить правило">${SVG_DELETE}</button></td>
+    </tr>`).join("");
+  const body = el(`<div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th class="col-switch"></th><th>Тип</th><th>Правило</th><th>Комментарий</th><th></th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5" class="muted">Правил нет</td></tr>'}</tbody>
+      </table>
+    </div>
+    <div class="form-grid mt-16">
+      <div class="field">
+        <select id="fr-type">${FIRC_RULE_TYPES.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("")}</select>
+        <label for="fr-type">Тип</label>
+      </div>
+      ${fld("fr-rule", "Домен или шаблон", "", { help: "Например: example.com или 203.0.113.0/24" })}
+      ${fld("fr-comment", "Комментарий", "", { help: "Необязательно" })}
+    </div>
+  </div>`);
+  const base = `/api/firc/groups/${encodeURIComponent(group.id)}/rules`;
+  openModal(`Правила — ${group.name}`, body, [
+    { label: "Закрыть", onClick: closeModal },
+    {
+      label: "Добавить правило",
+      primary: true,
+      onClick: async (root) => {
+        const rule = $("#fr-rule", root).value.trim();
+        if (!rule) { toast("Укажите домен или шаблон", "err"); return; }
+        try {
+          await api(base, { method: "POST", body: {
+            type: $("#fr-type", root).value, rule, enable: true,
+            comment: $("#fr-comment", root).value.trim(),
+          } });
+          toast("Правило добавлено");
+          await openFircRulesModal(fresh);
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+  const modalBody = $("#modal-body");
+  if (modalBody) {
+    modalBody.querySelectorAll("[data-rule-on]").forEach((chk) => chk.addEventListener("change", async () => {
+      const r = rules.find((x) => x.id === chk.getAttribute("data-rule-on"));
+      if (!r) return;
+      try {
+        await api(`${base}/${encodeURIComponent(r.id)}`, { method: "PUT", body: {
+          type: r.type, rule: r.rule, comment: r.comment || "", enable: chk.checked,
+        } });
+        toast(chk.checked ? "Правило включено" : "Правило выключено");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+      render();
+    }));
+    modalBody.querySelectorAll("[data-rule-del]").forEach((btn) => btn.addEventListener("click", async () => {
+      try {
+        await api(`${base}/${encodeURIComponent(btn.getAttribute("data-rule-del"))}`, { method: "DELETE" });
+        toast("Правило удалено");
+        await openFircRulesModal(fresh);
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }));
+  }
+}
+
 /* ================= Маршрутизация и NAT ================= */
 
 // «Маршрутизация и NAT» → вкладка «Маршруты»: статические маршруты
@@ -4072,6 +4394,7 @@ const routes = {
   "/filter": { title: "Межсетевой экран", render: () => { state.fwTab = "rules"; return renderFilter(); } },
   "/portforwards": { title: "Проброс портов", render: () => { state.fwTab = "forward"; return renderPortForwards(); } },
   "/routing": { title: "Маршрутизация и NAT", render: renderRouting },
+  "/firc": { title: "Маршрутизация по доменам (firc)", render: renderFirc },
   "/dns": { title: "DNS", render: renderDNS },
   "/vpn": { title: "VPN", render: renderVPN },
   "/vpn-servers": { title: "Серверы VPN", render: renderVPNServers },

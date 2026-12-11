@@ -22,6 +22,7 @@ import (
 	"netmgr/internal/auth"
 	"netmgr/internal/config"
 	"netmgr/internal/dnsresolve"
+	"netmgr/internal/firc"
 	"netmgr/internal/firewall"
 	"netmgr/internal/netif"
 	"netmgr/internal/sysctlx"
@@ -45,6 +46,7 @@ type Server struct {
 	challengesMu sync.Mutex
 	challenges   map[string]string
 	resolver     *dnsresolve.Resolver
+	fircClient   *firc.Client
 
 	mu    sync.Mutex
 	state *firewall.State
@@ -82,6 +84,7 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 		},
 		addons:     &addons.Manager{},
 		resolver:   dnsresolve.New(log.Printf),
+		fircClient: firc.New(firc.DefaultSocket),
 		audit:      logger,
 		state:      state,
 		started:    time.Now(),
@@ -276,6 +279,17 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/addons", authed(s.handleAddonsList))
 	mux.Handle("POST /api/addons/{id}/install", authed(s.handleAddonInstall))
 	mux.Handle("POST /api/addons/{id}/remove", authed(s.handleAddonRemove))
+	mux.Handle("GET /api/firc/status", authed(s.handleFircStatus))
+	mux.Handle("GET /api/firc/groups", authed(s.handleFircGroups))
+	mux.Handle("GET /api/firc/interfaces", authed(s.handleFircInterfaces))
+	mux.Handle("POST /api/firc/groups", authed(s.handleFircGroupCreate))
+	mux.Handle("PUT /api/firc/groups/{id}", authed(s.handleFircGroupUpdate))
+	mux.Handle("DELETE /api/firc/groups/{id}", authed(s.handleFircGroupDelete))
+	mux.Handle("POST /api/firc/groups/{id}/rules", authed(s.handleFircRuleCreate))
+	mux.Handle("PUT /api/firc/groups/{id}/rules/{rule}", authed(s.handleFircRuleUpdate))
+	mux.Handle("DELETE /api/firc/groups/{id}/rules/{rule}", authed(s.handleFircRuleDelete))
+	mux.Handle("GET /api/firc/events", authed(s.handleFircEvents))
+	mux.Handle("POST /api/firc/restart", authed(s.handleFircRestart))
 	mux.Handle("GET /api/static-routes", authed(s.handleStaticRoutes))
 	mux.Handle("GET /api/routing-table", authed(s.handleRoutingTable))
 	mux.Handle("POST /api/static-routes", authed(s.handleStaticRouteCreate))
