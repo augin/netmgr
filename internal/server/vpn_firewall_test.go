@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +91,58 @@ func TestVPNServerFirewallKeepsUserRules(t *testing.T) {
 	rule, ok := e.filterRuleByName("SSH")
 	if !ok || rule["enabled"] != true {
 		t.Errorf("правило пользователя пострадало: %v", rule)
+	}
+}
+
+// renderedRules возвращает применённые правила nftables.
+func (e *testEnv) renderedRules() string {
+	e.t.Helper()
+	status, out := e.do("GET", "/api/firewall/filter", nil)
+	if status != http.StatusOK {
+		e.t.Fatalf("правила: %d %v", status, out)
+	}
+	rules, _ := out["rendered_rules"].(string)
+	return rules
+}
+
+func TestVPNServerLANAccess(t *testing.T) {
+	e := newTestEnv(t)
+	createWGServer(t, e, "srv1")
+
+	// Без выбранных сегментов клиентам закрыты частные сети,
+	// собственная подсеть туннеля открыта всегда.
+	rules := e.renderedRules()
+	own := `iifname "srv1" ip daddr 192.0.2.0/24 accept comment "netmgr:vpn-lan-own"`
+	deny := `iifname "srv1" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } drop comment "netmgr:vpn-lan-deny"`
+	if !strings.Contains(rules, own) {
+		t.Errorf("нет правила собственной подсети:\n%s", rules)
+	}
+	if !strings.Contains(rules, deny) {
+		t.Errorf("нет закрытия частных сетей:\n%s", rules)
+	}
+	if strings.Contains(rules, `iifname "srv1" ip daddr 10.1.0.0/24 accept`) {
+		t.Error("сегмент не выбран — доступа в LAN быть не должно")
+	}
+
+	// Выбранный сегмент открывается.
+	if status, out := updateServer(e, "srv1", map[string]any{
+		"lan_access": []string{"10.1.0.0/24"},
+	}); status != http.StatusOK {
+		t.Fatalf("сегменты: %d %v", status, out)
+	}
+	rules = e.renderedRules()
+	if !strings.Contains(rules, `iifname "srv1" ip daddr 10.1.0.0/24 accept comment "netmgr:vpn-lan"`) {
+		t.Errorf("выбранный сегмент не открыт:\n%s", rules)
+	}
+	if !strings.Contains(rules, deny) {
+		t.Error("закрытие частных сетей пропало после выбора сегмента")
+	}
+
+	// Удаление сервера убирает и эти правила.
+	if status, _ := e.do("DELETE", "/api/vpn/wireguard/srv1", nil); status != http.StatusOK {
+		t.Fatalf("удаление: %d", status)
+	}
+	if strings.Contains(e.renderedRules(), "netmgr:vpn-lan") {
+		t.Error("правила доступа остались после удаления сервера")
 	}
 }

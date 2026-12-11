@@ -264,6 +264,11 @@ func (s *Server) handleVPNServerCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := s.SyncVPNAccess(); err != nil {
+		writeError(w, http.StatusInternalServerError,
+			"сервер создан, но правила доступа не обновлены: "+err.Error())
+		return
+	}
 	if err := s.SyncVPNServerRules(); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			"сервер создан, но правило файрвола не обновлено: "+err.Error())
@@ -368,7 +373,7 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := s.syncVPNAccess(); err != nil {
+	if err := s.SyncVPNAccess(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -385,11 +390,14 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 
 // syncVPNAccess пересчитывает NAT-подсети и доступ в LAN всех серверов
 // VPN и применяет состояние файрвола.
-func (s *Server) syncVPNAccess() error {
+// SyncVPNAccess пересчитывает NAT-подсети, доступ в LAN и подсети
+// серверов VPN и применяет состояние файрвола.
+func (s *Server) SyncVPNAccess() error {
 	full := map[string]bool{}
 	internet := map[string]bool{}
 	type lanKey struct{ iface, subnet string }
 	lan := map[lanKey]bool{}
+	nets := map[string]string{} // интерфейс сервера → его подсеть
 	for _, e := range vpn.ListAll() {
 		kind := e.Kind
 		t := &e.Tunnel
@@ -398,6 +406,9 @@ func (s *Server) syncVPNAccess() error {
 		}
 		meta := s.vpnServerMeta(kind, t.ID)
 		sub := v4Subnet(t.Address)
+		if sub != "" {
+			nets[t.ID] = sub
+		}
 		switch meta.NATModeValue() {
 		case config.VPNNATModeFull:
 			if sub != "" {
@@ -425,16 +436,37 @@ func (s *Server) syncVPNAccess() error {
 		return newLAN[i].Subnet < newLAN[j].Subnet
 	})
 
+	newNets := make([]firewall.VPNServerNet, 0, len(nets))
+	for iface, subnet := range nets {
+		newNets = append(newNets, firewall.VPNServerNet{Iface: iface, Subnet: subnet})
+	}
+	sort.Slice(newNets, func(i, j int) bool { return newNets[i].Iface < newNets[j].Iface })
+
 	st := s.currentState()
 	if stringSlicesEqual(st.VPNNAT, newFull) &&
 		stringSlicesEqual(st.VPNNATInternet, newInternet) &&
-		lanRulesEqual(st.VPNLAN, newLAN) {
+		lanRulesEqual(st.VPNLAN, newLAN) &&
+		vpnNetsEqual(st.VPNServers, newNets) {
 		return nil
 	}
 	st.VPNNAT = newFull
 	st.VPNNATInternet = newInternet
 	st.VPNLAN = newLAN
+	st.VPNServers = newNets
 	return s.applyState(st)
+}
+
+// vpnNetsEqual сравнивает списки подсетей серверов VPN.
+func vpnNetsEqual(a, b []firewall.VPNServerNet) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func sortedKeys(m map[string]bool) []string {

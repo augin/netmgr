@@ -25,6 +25,13 @@ const privateNetSet = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, " +
 	"169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, " +
 	"198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }"
 
+// vpnLANPrivateSet — частные сети, доступ в которые закрыт клиентам
+// серверов VPN без выбранных сегментов. Адреса fake-ip firc
+// (198.18.0.0/15) сюда не входят: маршрутизация по доменам работает
+// и для клиентов VPN.
+const vpnLANPrivateSet = "{ 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, " +
+	"169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 }"
+
 // RenderState собирает правила nftables по состоянию.
 func RenderState(st *State) string {
 	table := defaultTable
@@ -115,6 +122,17 @@ func RenderState(st *State) string {
 	for _, l := range st.VPNLAN {
 		fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s accept comment \"netmgr:vpn-lan\"\n",
 			l.Iface, l.Subnet)
+	}
+	// Собственные подсети туннелей открыты всегда: клиенты видят
+	// друг друга и адрес сервера. В остальные частные сети доступ
+	// закрыт — «Доступ в LAN» выбирает, что именно открыто.
+	for _, v := range st.VPNServers {
+		fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s accept comment \"netmgr:vpn-lan-own\"\n",
+			v.Iface, v.Subnet)
+	}
+	for _, v := range st.VPNServers {
+		fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s drop comment \"netmgr:vpn-lan-deny\"\n",
+			v.Iface, vpnLANPrivateSet)
 	}
 	b.WriteString("\t}\n")
 

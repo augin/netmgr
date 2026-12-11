@@ -54,6 +54,16 @@ type State struct {
 	VPNNATInternet []string `json:"vpn_nat_internet,omitempty"`
 	// VPNLAN — доступ клиентов серверов VPN к сегментам LAN.
 	VPNLAN []VPNLANRule `json:"vpn_lan,omitempty"`
+	// VPNServers — интерфейсы серверов VPN с их подсетями: клиентам
+	// закрыт доступ в частные сети, кроме выбранных сегментов (VPNLAN)
+	// и собственной подсети туннеля.
+	VPNServers []VPNServerNet `json:"vpn_servers,omitempty"`
+}
+
+// VPNServerNet — интерфейс сервера VPN и его собственная подсеть.
+type VPNServerNet struct {
+	Iface  string `json:"iface"`
+	Subnet string `json:"subnet"`
 }
 
 // VPNLANRule — разрешённый трафик клиента сервера VPN в один сегмент LAN.

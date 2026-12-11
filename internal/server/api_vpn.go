@@ -192,7 +192,7 @@ func (s *Server) handleVPNDelete(w http.ResponseWriter, r *http.Request) {
 				"сервер удалён, но метаданные не сохранены: "+err.Error())
 			return
 		}
-		if err := s.syncVPNAccess(); err != nil {
+		if err := s.SyncVPNAccess(); err != nil {
 			s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.delete.failed", err.Error())
 			writeError(w, http.StatusInternalServerError,
 				"сервер удалён, но правила доступа не обновлены: "+err.Error())
@@ -242,6 +242,12 @@ func (s *Server) vpnSetState(w http.ResponseWriter, r *http.Request, up bool) {
 		s.audit.Log(s.currentUser(r), auth.ClientIP(r), action+".failed",
 			fmt.Sprintf("%s: %s: %v", vpnKindName(kind), id, err))
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.SyncVPNAccess(); err != nil {
+		s.audit.Log(s.currentUser(r), auth.ClientIP(r), action+".failed", err.Error())
+		writeError(w, http.StatusInternalServerError,
+			"состояние изменено, но правила доступа не обновлены: "+err.Error())
 		return
 	}
 	if err := s.SyncVPNServerRules(); err != nil {
