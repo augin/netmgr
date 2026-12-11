@@ -199,6 +199,12 @@ func (s *Server) handleVPNDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := s.SyncVPNServerRules(); err != nil {
+		s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.delete.failed", err.Error())
+		writeError(w, http.StatusInternalServerError,
+			"туннель удалён, но правило файрвола не обновлено: "+err.Error())
+		return
+	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.delete",
 		fmt.Sprintf("%s: %s", vpnKindName(kind), id))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -236,6 +242,12 @@ func (s *Server) vpnSetState(w http.ResponseWriter, r *http.Request, up bool) {
 		s.audit.Log(s.currentUser(r), auth.ClientIP(r), action+".failed",
 			fmt.Sprintf("%s: %s: %v", vpnKindName(kind), id, err))
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.SyncVPNServerRules(); err != nil {
+		s.audit.Log(s.currentUser(r), auth.ClientIP(r), action+".failed", err.Error())
+		writeError(w, http.StatusInternalServerError,
+			"состояние изменено, но правило файрвола не обновлено: "+err.Error())
 		return
 	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), action,

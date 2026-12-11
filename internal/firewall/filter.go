@@ -118,6 +118,12 @@ type FilterState struct {
 	Rules         []FilterRule `json:"rules"`
 }
 
+// Normalize выставляет настройкам значения по умолчанию (политики
+// цепочек), если они не заданы.
+func (f *FilterState) Normalize() {
+	f.normalize()
+}
+
 // normalize выставляет политики по умолчанию.
 func (f *FilterState) normalize() {
 	if f.InputPolicy == "" {

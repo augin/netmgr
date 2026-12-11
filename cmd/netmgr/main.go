@@ -19,7 +19,7 @@ import (
 	"netmgr/internal/sysctlx"
 )
 
-const version = "1.0.57"
+const version = "1.0.58"
 
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmsgprefix)
@@ -115,6 +115,11 @@ func cmdServe(args []string) {
 
 	server.Version = version
 	srv := server.New(*cfgPath, cfg, state, logger)
+	// Правила файрвола для серверов VPN приводим в соответствие их
+	// состоянию: сервер мог измениться, пока служба не работала.
+	if err := srv.SyncVPNServerRules(); err != nil {
+		log.Printf("внимание: правила серверов VPN не обновлены: %v", err)
+	}
 	if err := srv.Run(); err != nil {
 		log.Fatalf("служба: %v", err)
 	}

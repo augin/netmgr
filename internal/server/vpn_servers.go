@@ -264,6 +264,11 @@ func (s *Server) handleVPNServerCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := s.SyncVPNServerRules(); err != nil {
+		writeError(w, http.StatusInternalServerError,
+			"сервер создан, но правило файрвола не обновлено: "+err.Error())
+		return
+	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.server.create",
 		fmt.Sprintf("%s: %s %s :%d", req.Kind, t.ID, t.Address, t.ListenPort))
 	writeJSON(w, http.StatusOK, map[string]any{"server": s.buildServerView(req.Kind, t)})
@@ -364,6 +369,10 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.syncVPNAccess(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.SyncVPNServerRules(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
