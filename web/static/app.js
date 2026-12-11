@@ -10,6 +10,8 @@ const state = {
   vpnServerTab: null,
   fircTab: "groups",
   fircSince: 0,
+  fircLog: [],
+  fircBoot: "",
   fircMonView: "overview",
   fircMonPaused: false,
   fircMonTimer: null,
@@ -2812,10 +2814,32 @@ async function fircGroupsHTML() {
     </div>`;
 }
 
-async function fircJournalHTML() {
-  const data = await api(`/api/firc/events?since=${state.fircSince || 0}`);
-  const events = (data.events || []).slice(-200).reverse();
+// Журнал firc копится в буфере: события не пропадают при обновлении.
+async function fetchFircLog() {
+  let data;
+  try {
+    data = await api(`/api/firc/events?since=${state.fircSince || 0}`);
+  } catch (err) {
+    return;
+  }
+  // После перезапуска демона нумерация начинается сначала.
+  if (data.boot && state.fircBoot && data.boot !== state.fircBoot) {
+    state.fircLog = [];
+    state.fircSince = 0;
+    try {
+      data = await api("/api/firc/events?since=0");
+    } catch (err) {
+      return;
+    }
+  }
+  if (data.boot) state.fircBoot = data.boot;
+  state.fircLog = (state.fircLog || []).concat(data.events || []).slice(-500);
   if (data.next) state.fircSince = data.next;
+}
+
+async function fircJournalHTML() {
+  await fetchFircLog();
+  const events = (state.fircLog || []).slice(-200).reverse();
   const rows = events.map((e) => `
     <tr>
       <td class="mono small">${esc(new Date(e.at * 1000).toLocaleTimeString("ru-RU"))}</td>
@@ -2828,7 +2852,7 @@ async function fircJournalHTML() {
     <div class="panel">
       <div class="panel-head">
         <div><h2>Журнал firc</h2><p>События демона и решения по DNS-запросам</p></div>
-        <button class="btn" id="firc-journal-reset" type="button">Сбросить курсор</button>
+        <button class="btn" id="firc-journal-reset" type="button">Очистить журнал</button>
       </div>
       <div class="table-wrap">
         <table>
@@ -2869,7 +2893,7 @@ function bindFircActions() {
   bind("firc-restart", () => confirmDialog("Перезапуск firc",
     "Перезапустить демон firc? Маршрутизация доменов будет недоступна несколько секунд.",
     () => act(() => api("/api/firc/restart", { method: "POST", body: {} }), "firc перезапускается")));
-  bind("firc-journal-reset", () => { state.fircSince = 0; render(); });
+  bindFircJournal();
 
   $$("[data-firc-toggle]").forEach((chk) => chk.addEventListener("change", () => {
     const id = chk.getAttribute("data-firc-toggle");
@@ -3486,6 +3510,16 @@ function bindFircMonHead() {
   }));
 }
 
+// Очистка буфера журнала (работает и в мониторинге, и в «Журнале»).
+function bindFircJournal() {
+  const btn = $("#firc-journal-reset");
+  if (btn) btn.addEventListener("click", () => {
+    state.fircLog = [];
+    state.fircSince = 0;
+    render();
+  });
+}
+
 // Привязка действий внутри раздела мониторинга.
 function bindFircMonBody() {
   const run = $("#firc-check-run");
@@ -3499,6 +3533,7 @@ function bindFircMonBody() {
     if (input) input.value = btn.getAttribute("data-check-domain");
     fircCheckSubmit();
   }));
+  bindFircJournal();
 }
 
 /* ================= Маршрутизация и NAT ================= */
