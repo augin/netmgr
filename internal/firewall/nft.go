@@ -101,11 +101,13 @@ func RenderState(st *State) string {
 			b.WriteString(line)
 		}
 	}
-	// Прокси firc принимает DNS клиентов VPN (маршрутизация по
-	// доменам). После правил пользователя — его запрет важнее.
-	for _, iface := range st.VPNDNSIfaces {
-		fmt.Fprintf(&b, "\t\tiifname %q meta l4proto { udp, tcp } th dport 3553 accept comment \"netmgr:vpn-dns\"\n",
-			iface)
+	// DNS клиентов VPN доходит до роутера: 53 — его собственный
+	// резолвер и перехват firc, 3553 — прокси firc после перехвата.
+	// Без этих разрешений запросы гибнут в INPUT и домены из групп
+	// firc не работают. После правил пользователя — его запрет важнее.
+	for _, v := range st.VPNServers {
+		fmt.Fprintf(&b, "\t\tiifname %q meta l4proto { udp, tcp } th dport { 53, 3553 } accept comment \"netmgr:vpn-dns\"\n",
+			v.Iface)
 	}
 	b.WriteString("\t}\n")
 

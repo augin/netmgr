@@ -166,7 +166,7 @@ func TestVPNServerDomainRouting(t *testing.T) {
 	}
 	rules := e.renderedRules()
 	redirect := `iifname "srv1" meta l4proto { udp, tcp } th dport 53 redirect to :3553 comment "netmgr:vpn-dns"`
-	accept := `iifname "srv1" meta l4proto { udp, tcp } th dport 3553 accept comment "netmgr:vpn-dns"`
+	accept := `iifname "srv1" meta l4proto { udp, tcp } th dport { 53, 3553 } accept comment "netmgr:vpn-dns"`
 	if !strings.Contains(rules, redirect) {
 		t.Errorf("нет перехвата DNS клиентов:\n%s", rules)
 	}
@@ -174,11 +174,16 @@ func TestVPNServerDomainRouting(t *testing.T) {
 		t.Errorf("нет приёма DNS-прокси:\n%s", rules)
 	}
 
-	// Выключение убирает правила.
+	// Выключение убирает перехват DNS; приём DNS-запросов остаётся —
+	// клиенты должны разрешать домены и через собственный резолвер.
 	if status, _ := updateServer(e, "srv1", map[string]any{"domain_routing": false}); status != http.StatusOK {
 		t.Fatalf("выключение: %d", status)
 	}
-	if strings.Contains(e.renderedRules(), "netmgr:vpn-dns") {
-		t.Error("правила остались после выключения настройки")
+	rules = e.renderedRules()
+	if strings.Contains(rules, "redirect to :3553") {
+		t.Error("перехват DNS остался после выключения настройки")
+	}
+	if !strings.Contains(rules, accept) {
+		t.Error("приём DNS клиентов должен работать всегда")
 	}
 }
