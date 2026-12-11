@@ -3469,13 +3469,17 @@ function fircCheckResultHTML(d) {
 
 // Привязка кнопок шапки мониторинга.
 function bindFircMonHead() {
-  bind("firc-mon-pause", () => {
+  const on = (id, fn) => {
+    const b = document.getElementById(id);
+    if (b) b.addEventListener("click", fn);
+  };
+  on("firc-mon-pause", () => {
     state.fircMonPaused = !state.fircMonPaused;
     if (state.fircMonPaused) stopFircMonitorPolling();
     else startFircMonitorPolling();
     render();
   });
-  bind("firc-mon-refresh", () => refreshFircMonitor());
+  on("firc-mon-refresh", () => refreshFircMonitor());
   $$("#firc-mon-views [data-monview]").forEach((btn) => btn.addEventListener("click", () => {
     state.fircMonView = btn.getAttribute("data-monview");
     render();
