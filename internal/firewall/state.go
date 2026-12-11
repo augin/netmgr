@@ -35,7 +35,10 @@ type State struct {
 	NATEnabled    bool          `json:"nat_enabled"`
 	NATInterfaces []string      `json:"nat_interfaces"`
 	PortForwards  []PortForward `json:"port_forwards"`
-	Filter        FilterState   `json:"filter"`
+	// Egress — правила исходящего NAT (раздел «Выход»): трафик
+	// внутреннего адреса или сети выходит с подставленного адреса.
+	Egress []EgressRule `json:"egress,omitempty"`
+	Filter FilterState  `json:"filter"`
 	// Статические маршруты (раздел «Маршрутизация и NAT» → «Маршруты»).
 	Routes []netroute.Route `json:"routes"`
 	// AppliedRoutes — что реально применено в системе (для удаления

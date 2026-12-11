@@ -37,6 +37,19 @@ func RenderState(st *State) string {
 	// Маскарад (NAT) для выбранных исходящих интерфейсов.
 	b.WriteString("\tchain postrouting {\n")
 	b.WriteString("\t\ttype nat hook postrouting priority srcnat; policy accept;\n")
+	// Выход: трафик внутренних адресов и сетей подставляет свой адрес.
+	// Правила идут раньше маскарада — своё правило важнее общего.
+	egressOif := ""
+	if len(st.NATInterfaces) > 0 {
+		egressOif = oifExpr(st.NATInterfaces) + " "
+	}
+	for _, e := range st.Egress {
+		if !e.Enabled {
+			continue
+		}
+		fmt.Fprintf(&b, "\t\tip saddr %s %ssnat to %s comment \"netmgr:egress:%s\"\n",
+			e.Source, egressOif, e.Address, e.ID)
+	}
 	if st.NATEnabled && len(st.NATInterfaces) > 0 {
 		fmt.Fprintf(&b, "\t\t%s masquerade comment \"netmgr:nat\"\n", oifExpr(st.NATInterfaces))
 	}

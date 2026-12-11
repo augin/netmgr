@@ -7,6 +7,7 @@ const state = {
   csrf: null,
   activeJob: null,
   fwTab: "rules",
+  routingTab: "nat",
   vpnServerTab: null,
   fircTab: "groups",
   fircSince: 0,
@@ -1543,7 +1544,8 @@ function bindTabs() {
   });
   $$("[data-routingtab]").forEach((b) => {
     b.addEventListener("click", () => {
-      state.routingTab = b.getAttribute("data-routingtab") === "routes" ? "routes" : "nat";
+      const tab = b.getAttribute("data-routingtab");
+      state.routingTab = ["nat", "routes", "egress"].includes(tab) ? tab : "nat";
       render();
     });
   });
@@ -1552,8 +1554,9 @@ function bindTabs() {
 // Вкладки страницы «Маршрутизация и NAT».
 function routingTabs() {
   return `<div class="tabs">
-    <button class="${state.routingTab === "routes" ? "" : "active"}" data-routingtab="nat" type="button">NAT и форвардинг</button>
+    <button class="${state.routingTab === "nat" ? "active" : ""}" data-routingtab="nat" type="button">NAT и форвардинг</button>
     <button class="${state.routingTab === "routes" ? "active" : ""}" data-routingtab="routes" type="button">Маршруты</button>
+    <button class="${state.routingTab === "egress" ? "active" : ""}" data-routingtab="egress" type="button">Выход</button>
   </div>`;
 }
 
@@ -3610,6 +3613,146 @@ function bindFircMonBody() {
 
 // «Маршрутизация и NAT» → вкладка «Маршруты»: статические маршруты
 // и живая таблица маршрутизации ядра.
+// Вкладка «Выход»: с какого адреса выходит трафик внутренних
+// адресов и сетей (исходящий NAT).
+async function renderEgress() {
+  const [data, fw] = await Promise.all([
+    api("/api/egress"),
+    api("/api/firewall"),
+  ]);
+  const rules = data.egress || [];
+  const natIfaces = data.nat_interfaces || [];
+  state.labels = state.labels || {};
+
+  $("#view").innerHTML = `
+    ${routingTabs()}
+    <div id="job-slot"></div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Выход (исходящий NAT)</h2>
+          <p>Трафик внутреннего адреса или сети выходит в интернет с подставленного адреса, а не с адреса интерфейса.
+            Правило действует на интерфейсах NAT: ${natIfaces.length
+              ? esc(natIfaces.map(ifaceTitle).join(", "))
+              : '<span class="badge badge-warn">интерфейсы NAT не выбраны — вкладка «NAT и форвардинг»</span>'}</p>
+        </div>
+        <button class="btn btn-primary" id="egress-add" type="button">Добавить правило</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="col-switch"></th><th>Название</th><th>Внутренний адрес или сеть</th><th>Адрес выхода</th><th></th></tr>
+          </thead>
+          <tbody>
+            ${rules.length ? rules.map((r) => `
+              <tr>
+                <td>
+                  <label class="switch">
+                    <input type="checkbox" data-egress-toggle="${esc(r.id)}" ${r.enabled ? "checked" : ""}>
+                    <span class="slider"></span>
+                  </label>
+                </td>
+                <td><strong>${esc(r.name)}</strong></td>
+                <td class="mono">${esc(r.source)}</td>
+                <td class="mono">${esc(r.address)}</td>
+                <td>
+                  <div class="row">
+                    <button class="btn btn-sm" data-egress-edit="${esc(r.id)}" type="button">Изменить</button>
+                    <button class="btn btn-sm btn-danger" data-egress-del="${esc(r.id)}" type="button">Удалить</button>
+                  </div>
+                </td>
+              </tr>`).join("") : '<tr><td colspan="5" class="muted">Правил нет — весь трафик выходит с адреса интерфейса</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2>Правила nftables</h2><p>Текущее применённое состояние</p></div></div>
+      <pre class="code">${esc(fw.rendered_rules || "")}</pre>
+    </div>`;
+
+  $("#egress-add").addEventListener("click", () => openEgressModal(null));
+
+  $$("[data-egress-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rule = rules.find((x) => x.id === btn.getAttribute("data-egress-edit"));
+      if (rule) openEgressModal(rule);
+    });
+  });
+
+  $$("[data-egress-toggle]").forEach((box) => {
+    box.addEventListener("change", () => {
+      const rule = rules.find((x) => x.id === box.getAttribute("data-egress-toggle"));
+      if (!rule) return;
+      rule.enabled = box.checked;
+      act(() => api(`/api/egress/${rule.id}`, { method: "PUT", body: rule }),
+        box.checked ? "Правило выхода включено" : "Правило выхода выключено");
+    });
+  });
+
+  $$("[data-egress-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rule = rules.find((x) => x.id === btn.getAttribute("data-egress-del"));
+      confirmDialog("Удаление правила выхода",
+        `Удалить правило «${rule ? rule.name : ""}»? Трафик снова выйдет с адреса интерфейса.`,
+        () => act(() => api(`/api/egress/${btn.getAttribute("data-egress-del")}`, { method: "DELETE" }),
+          "Правило выхода удалено"));
+    });
+  });
+}
+
+// Форма правила исходящего NAT: создание и изменение.
+function openEgressModal(rule) {
+  const isNew = !rule;
+  const r = rule || { enabled: true, name: "", source: "", address: "" };
+  const body = el(`<div>
+    <div class="checks mb-12">
+      ${chk("eg-enabled", "Включить правило", r.enabled)}
+    </div>
+    <div class="form-grid">
+      ${fld("eg-name", "Название", r.name || "", { help: "Например: «Сервер 1С»" })}
+      ${fld("eg-source", "Внутренний адрес или сеть", r.source || "", { help: "10.1.0.5 или 10.1.0.0/24" })}
+      ${fld("eg-address", "Адрес выхода", r.address || "", { help: "Публичный адрес, с которого выходит трафик" })}
+    </div>
+    <p class="muted small mt-16">Правило подменяет адрес источника на выбранном интерфейсе NAT.
+      Для VPN-туннелей оно не применяется.</p>
+  </div>`);
+
+  openModal(isNew ? "Новое правило выхода" : `Правило выхода «${r.name}»`, body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: isNew ? "Создать" : "Сохранить",
+      primary: true,
+      onClick: async (root) => {
+        const payload = {
+          name: $("#eg-name", root).value.trim(),
+          source: $("#eg-source", root).value.trim(),
+          address: $("#eg-address", root).value.trim(),
+          enabled: $("#eg-enabled", root).checked,
+        };
+        if (!payload.source || !payload.address) {
+          toast("Заполните внутренний адрес и адрес выхода", "err");
+          return;
+        }
+        try {
+          if (isNew) {
+            await api("/api/egress", { method: "POST", body: payload });
+          } else {
+            await api(`/api/egress/${rule.id}`, { method: "PUT", body: payload });
+          }
+          closeModal();
+          toast(isNew ? "Правило выхода создано" : "Правило выхода сохранено");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+}
+
 async function renderStaticRoutes() {
   const [data, ifacesData, live] = await Promise.all([
     api("/api/static-routes"),
@@ -3849,6 +3992,9 @@ function openRouteModal(route, names) {
 async function renderRouting() {
   if (state.routingTab === "routes") {
     return renderStaticRoutes();
+  }
+  if (state.routingTab === "egress") {
+    return renderEgress();
   }
   const [fw, ifacesData] = await Promise.all([
     api("/api/firewall"),
