@@ -881,12 +881,10 @@ th.sortable:hover { color: var(--accent); }
 .preset-card.added { opacity: 0.55; cursor: default; }
 .preset-card.added:hover { border-color: var(--border); box-shadow: none; }
 .preset-tile {
-  width: 40px; height: 40px; border-radius: 8px; flex: none;
-  display: flex; align-items: center; justify-content: center;
-  color: #fff; font-size: 15px; font-weight: 700;
-  overflow: hidden;
+  display: block; flex: none;
+  width: 40px; height: 40px;
+  color: #fff; /* рисунки lucide обведены currentColor */
 }
-.preset-tile svg { display: block; flex: none; }
 .preset-name { overflow-wrap: anywhere; }
 .preset-badge {
   position: absolute; top: 5px; left: 5px;

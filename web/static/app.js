@@ -3038,16 +3038,19 @@ function fircPresetMark(p) {
   return (p.name.replace(/[^A-Za-zА-Яа-я0-9]/g, "") || p.id).slice(0, 2).toUpperCase();
 }
 
-// Плитка сервиса: иконка из каталога (как в AWG Manager), иначе буквы.
+// Плитка сервиса: иконка из каталога, иначе буквы.
+// Панель работает с CSP без «unsafe-inline», поэтому встроенных стилей
+// нет: фон и рисунок заданы атрибутами SVG, их CSP не пропускает мимо.
 function fircPresetIcon(p) {
   const icon = p.icon;
-  if (!icon || !icon.svg) {
-    return `<span class="preset-tile" style="background:${fircCatColor(p.category)}">${esc(fircPresetMark(p))}</span>`;
-  }
-  const size = Math.round(40 * (icon.scale || 0.56));
-  return `<span class="preset-tile" style="background:${esc(icon.bg || "#6b7a8d")}">
-    <svg viewBox="${esc(icon.viewBox || "0 0 24 24")}" width="${size}" height="${size}"
-      xmlns="http://www.w3.org/2000/svg" style="color:#fff">${icon.svg}</svg></span>`;
+  const bg = (icon && icon.bg) || fircCatColor(p.category);
+  const size = Math.round(40 * ((icon && icon.scale) || 0.56));
+  const pad = Math.round((40 - size) / 2);
+  const glyph = icon && icon.svg
+    ? `<svg x="${pad}" y="${pad}" width="${size}" height="${size}" viewBox="${esc(icon.viewBox || "0 0 24 24")}">${icon.svg}</svg>`
+    : `<text x="20" y="20" fill="#ffffff" font-size="15" font-weight="700" text-anchor="middle" dominant-baseline="central">${esc(fircPresetMark(p))}</text>`;
+  return `<svg class="preset-tile" viewBox="0 0 40 40" width="40" height="40" aria-hidden="true">
+    <rect width="40" height="40" rx="8" fill="${esc(bg)}"/>${glyph}</svg>`;
 }
 
 // Окно «Каталог сервисов»: поиск, категории, выбор сервисов и туннеля.
