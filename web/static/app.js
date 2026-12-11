@@ -3625,11 +3625,20 @@ async function renderEgress() {
   const natIfaces = data.nat_interfaces || [];
   state.labels = collectLabels(ifacesData.interfaces, ifacesData.labels);
   // Адреса, настроенные на сервере, — для выбора адреса выхода.
+  // У дополнительных адресов есть комментарий — показываем его.
   const serverAddrs = [];
-  (ifacesData.interfaces || []).forEach((i) => (i.addresses || []).forEach((a) => {
-    const ip = String(a).split("/")[0];
-    if (ip && ip.includes(".")) serverAddrs.push([ip, `${ip} — ${ifaceTitle(i.name)}`]);
-  }));
+  (ifacesData.interfaces || []).forEach((i) => {
+    const comments = {};
+    (((i.config || {}).extra_addresses) || []).forEach((ea) => {
+      comments[String(ea.address).split("/")[0]] = String(ea.comment || "").trim();
+    });
+    (i.addresses || []).forEach((a) => {
+      const ip = String(a).split("/")[0];
+      if (!ip || !ip.includes(".")) return;
+      const note = comments[ip];
+      serverAddrs.push([ip, `${ip} — ${ifaceTitle(i.name)}${note ? `, «${note}»` : ""}`]);
+    });
+  });
 
   $("#view").innerHTML = `
     ${routingTabs()}
