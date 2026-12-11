@@ -3337,6 +3337,7 @@ function fircMonOverviewHTML(data) {
         <p>Соединения и трафик по группам firc — ↓ загрузка, ↑ выгрузка</p></div>
       </div>
       <div class="mon-groups">${rows || '<div class="muted">Групп нет</div>'}</div>
+      ${data.counters === false ? '<p class="muted small">Учёт трафика потоков выключен (net.netfilter.nf_conntrack_acct) — видно только соединения. Служба netmgr включает его при старте.</p>' : ""}
       <p class="muted small">Соединения — по последнему снимку. Проверка домена показывает выбор маршрута,
         а не скорость или доступность сайта.</p>
     </div>

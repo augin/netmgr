@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"netmgr/internal/sysctlx"
 )
 
 // Метка потока группы firc: 0x40NN0000, где NN — номер группы. Маска
@@ -65,7 +67,10 @@ func (s *Server) handleFircMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flows, err := s.monitorSnapshot()
-	out := map[string]any{"at": time.Now().Unix(), "ok": err == nil}
+	out := map[string]any{"at": time.Now().Unix(), "ok": err == nil, "counters": false}
+	if acct, aerr := sysctlx.ConntrackAcct(); aerr == nil {
+		out["counters"] = acct
+	}
 	if err != nil {
 		out["error"] = err.Error()
 		writeJSON(w, http.StatusOK, out)

@@ -57,8 +57,10 @@ const (
 	ctaProtoSrcPort = 2
 	ctaProtoDstPort = 3
 
-	ctaCountersBytes   = 1
-	ctaCountersPackets = 2
+	// Счётчики внутри CTA_COUNTERS_*: первым ядро кладёт пакеты,
+	// вторым — байты (проверено на живом потоке).
+	ctaCountersPackets = 1
+	ctaCountersBytes   = 2
 
 	nfnetlinkV0        = 0
 	nfsubsysCtNetlink  = 1

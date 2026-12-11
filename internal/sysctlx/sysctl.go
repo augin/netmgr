@@ -12,6 +12,9 @@ import (
 // ForwardProc — путь к текущему значению IP-форвардинга.
 const ForwardProc = "/proc/sys/net/ipv4/ip_forward"
 
+// ConntrackAcctProc — путь к признаку учёта трафика потоков conntrack.
+const ConntrackAcctProc = "/proc/sys/net/netfilter/nf_conntrack_acct"
+
 // Forwarding возвращает текущее состояние IP-форвардинга.
 func Forwarding() (bool, error) {
 	data, err := os.ReadFile(ForwardProc)
@@ -19,6 +22,31 @@ func Forwarding() (bool, error) {
 		return false, fmt.Errorf("чтение %s: %w", ForwardProc, err)
 	}
 	return strings.TrimSpace(string(data)) == "1", nil
+}
+
+// ConntrackAcct включён ли учёт байт и пакетов потоков conntrack.
+func ConntrackAcct() (bool, error) {
+	data, err := os.ReadFile(ConntrackAcctProc)
+	if err != nil {
+		return false, fmt.Errorf("чтение %s: %w", ConntrackAcctProc, err)
+	}
+	return strings.TrimSpace(string(data)) == "1", nil
+}
+
+// SetConntrackAcct включает учёт трафика потоков: без него мониторинг
+// маршрутизации видит соединения, но не байты. Значение сохраняется
+// в sysctl-файле; ядро без conntrack не считается ошибкой.
+func SetConntrackAcct(persistFile string) error {
+	if _, err := os.Stat(ConntrackAcctProc); err != nil {
+		return nil
+	}
+	if err := os.WriteFile(ConntrackAcctProc, []byte("1\n"), 0644); err != nil {
+		return fmt.Errorf("изменение %s: %w", ConntrackAcctProc, err)
+	}
+	if persistFile == "" {
+		return nil
+	}
+	return upsertSysctl(persistFile, map[string]string{"net.netfilter.nf_conntrack_acct": "1"})
 }
 
 // SetForwarding переключает IP-форвардинг и сохраняет значение в sysctl-файле,

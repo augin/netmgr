@@ -19,7 +19,7 @@ import (
 	"netmgr/internal/sysctlx"
 )
 
-const version = "1.0.50"
+const version = "1.0.51"
 
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmsgprefix)
@@ -94,6 +94,9 @@ func cmdServe(args []string) {
 	// Согласуем системное состояние с сохранённым.
 	if err := sysctlx.SetForwarding(state.Forwarding, cfg.SysctlFile); err != nil {
 		log.Printf("внимание: не удалось применить net.ipv4.ip_forward: %v", err)
+	}
+	if err := sysctlx.SetConntrackAcct(cfg.SysctlFile); err != nil {
+		log.Printf("внимание: не удалось включить net.netfilter.nf_conntrack_acct: %v", err)
 	}
 	engine := &firewall.Engine{NFTBinary: cfg.NFTBinary, RulesFile: cfg.RulesFile}
 	if _, err := engine.Apply(state); err != nil {
