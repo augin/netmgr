@@ -222,8 +222,12 @@ html, body {
   display: block;
   background: var(--bg-soft);
   border-radius: 8px;
-  cursor: crosshair;
 }
+.chart-hover-band { fill: var(--accent); opacity: 0.08; }
+.chart-hover-line { stroke: var(--text-dim); stroke-width: 1; stroke-dasharray: 4 3; }
+.chart-hover-dot { stroke: var(--card); stroke-width: 2; }
+.chart-hover-dot.dot-rx { fill: var(--ok); background: none; }
+.chart-hover-dot.dot-tx { fill: var(--accent); background: none; }
 .chart-frame { stroke: var(--border-strong); stroke-dasharray: 3 3; fill: none; }
 .chart-label { fill: var(--text-dim); font-size: 11px; }
 .chart-line-rx { fill: none; stroke: var(--ok); stroke-width: 2; stroke-linejoin: round; }

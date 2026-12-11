@@ -226,7 +226,10 @@ function updateMonitoring(data) {
 
   (data.interfaces || []).forEach((i) => {
     const chartHost = document.getElementById("chart-" + i.name);
-    if (chartHost) chartHost.innerHTML = speedChartSVG(i.name);
+    // Пока мышь над графиком, он не перерисовывается.
+    if (chartHost && !(chartHoverWrap && chartHoverWrap.contains(chartHost))) {
+      chartHost.innerHTML = speedChartSVG(i.name);
+    }
 
     const last = traffic.samples[traffic.samples.length - 1];
     const cur = last && last.ifaces[i.name];
@@ -283,6 +286,10 @@ function niceCeil(v) {
 }
 
 // SVG-график скорости интерфейса (приём/передача) в духе Keenetic.
+// Геометрия общая с наведением (bindChartTooltip), чтобы прицел
+// попадал в ту же точку, что и нарисованная линия.
+const CHART_GEO = { W: 600, H: 150, padL: 6, padR: 6, padT: 10, padB: 22 };
+
 function speedChartSVG(name) {
   const series = traffic.samples.map((s) => {
     const it = s.ifaces[name];
@@ -292,12 +299,7 @@ function speedChartSVG(name) {
     return '<div class="chart-empty muted">Сбор данных…</div>';
   }
 
-  const W = 600;
-  const H = 150;
-  const padL = 6;
-  const padR = 6;
-  const padT = 10;
-  const padB = 22;
+  const { W, H, padL, padR, padT, padB } = CHART_GEO;
   const max = chartMax(name);
   const x = (i) => padL + (i / (series.length - 1)) * (W - padL - padR);
   const y = (v) => padT + (1 - v / max) * (H - padT - padB);
@@ -327,6 +329,12 @@ function speedChartSVG(name) {
       <polyline points="${line("rx")}" class="chart-line-rx"/>
       <text x="${padL + 4}" y="${H - 6}" class="chart-label">${tFmt(series[0].t)}</text>
       <text x="${W - padR - 4}" y="${H - 6}" class="chart-label" text-anchor="end">${tFmt(series[series.length - 1].t)}</text>
+      <g class="chart-hover" visibility="hidden">
+        <rect class="chart-hover-band" x="0" y="${padT}" width="9" height="${H - padT - padB}"/>
+        <line class="chart-hover-line" x1="0" y1="${padT}" x2="0" y2="${H - padB}"/>
+        <circle class="chart-hover-dot dot-rx" r="3.5"/>
+        <circle class="chart-hover-dot dot-tx" r="3.5"/>
+      </g>
     </svg>`;
 }
 
@@ -344,7 +352,10 @@ function sparklineSVG(values, max) {
   return `<svg class="spark" width="${W}" height="${H}"><g>${bars}</g></svg>`;
 }
 
-// Подсказка при наведении на график (делегирование — переживает перерисовку SVG).
+// Подсказка и вертикальная полоса при наведении на график
+// (делегирование — переживает перерисовку SVG).
+let chartHoverWrap = null;
+
 function bindChartTooltip() {
   // Слушатель вешаем на корневой контейнер: графики живут в разных
   // карточках («Интернет» и «VPN»).
@@ -355,13 +366,22 @@ function bindChartTooltip() {
   host.addEventListener("mousemove", (e) => {
     const svg = e.target.closest(".chart-svg");
     hideChartTooltip();
-    if (!svg) return;
+    if (!svg) {
+      chartHoverWrap = null;
+      return;
+    }
     const name = svg.dataset.iface;
     const series = traffic.samples;
     if (series.length < 2) return;
 
-    const rect = svg.getBoundingClientRect();
-    const rel = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    // Точные координаты внутри viewBox: масштаб и поля графика не
+    // сбивают прицел, полоса встаёт ровно под курсор.
+    const pt = svg.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    const user = pt.matrixTransform(svg.getScreenCTM().inverse());
+    const { W, H, padL, padR, padT, padB } = CHART_GEO;
+    const rel = Math.max(0, Math.min(1, (user.x - padL) / (W - padL - padR)));
     const idx = Math.round(rel * (series.length - 1));
     const sample = series[idx];
     const cur = sample && sample.ifaces[name];
@@ -369,24 +389,58 @@ function bindChartTooltip() {
     const wrap = svg.closest(".chart-wrap");
     if (!tip || !wrap || !cur) return;
 
+    // Полоса и точки — на выбранном замере.
+    const px = padL + (idx / (series.length - 1)) * (W - padL - padR);
+    const max = chartMax(name);
+    const py = (v) => padT + (1 - v / max) * (H - padT - padB);
+    const hover = svg.querySelector(".chart-hover");
+    if (hover) {
+      hover.setAttribute("visibility", "visible");
+      const band = hover.querySelector(".chart-hover-band");
+      band.setAttribute("x", (px - 4.5).toFixed(1));
+      const line = hover.querySelector(".chart-hover-line");
+      line.setAttribute("x1", px.toFixed(1));
+      line.setAttribute("x2", px.toFixed(1));
+      const drx = hover.querySelector(".dot-rx");
+      drx.setAttribute("cx", px.toFixed(1));
+      drx.setAttribute("cy", py(cur.rxRate).toFixed(1));
+      const dtx = hover.querySelector(".dot-tx");
+      dtx.setAttribute("cx", px.toFixed(1));
+      dtx.setAttribute("cy", py(cur.txRate).toFixed(1));
+    }
+
     tip.innerHTML = `
       <div class="tt-time">${esc(new Date(sample.t * 1000).toLocaleTimeString("ru-RU"))}</div>
       <div class="tt-row"><span class="chart-dot dot-rx"></span><span>Прием</span><strong>${esc(fmtBits(cur.rxRate))}</strong></div>
       <div class="tt-row"><span class="chart-dot dot-tx"></span><span>Передача</span><strong>${esc(fmtBits(cur.txRate))}</strong></div>`;
     tip.classList.remove("hidden");
 
+    // Подсказка — у вертикальной линии, а не у курсора.
+    const screen = svg.createSVGPoint();
+    screen.x = px;
+    screen.y = padT;
+    const at = screen.matrixTransform(svg.getScreenCTM());
     const wrapRect = wrap.getBoundingClientRect();
-    let left = e.clientX - wrapRect.left + 14;
-    if (left + 170 > wrapRect.width) left = e.clientX - wrapRect.left - 174;
+    const lineX = at.x - wrapRect.left;
+    let left = lineX + 12;
+    if (left + 170 > wrapRect.width) left = lineX - 182;
     tip.style.left = `${Math.max(0, left)}px`;
-    tip.style.top = `${Math.max(0, e.clientY - wrapRect.top - 10)}px`;
+    tip.style.top = `${Math.max(0, at.y - wrapRect.top + 4)}px`;
+
+    // Пока мышь над графиком, он не перерисовывается — подсказка
+    // не прыгает и не гаснет.
+    chartHoverWrap = wrap;
   });
 
-  host.addEventListener("mouseleave", hideChartTooltip);
+  host.addEventListener("mouseleave", () => {
+    hideChartTooltip();
+    chartHoverWrap = null;
+  });
 }
 
 function hideChartTooltip() {
   $$(".chart-tooltip").forEach((t) => t.classList.add("hidden"));
+  $$(".chart-hover").forEach((g) => g.setAttribute("visibility", "hidden"));
 }
 
 /* ================= названия интерфейсов (WAN, LAN…) ================= */
