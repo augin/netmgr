@@ -3033,9 +3033,21 @@ function fircCatColor(cat) {
   }[cat] || "#6b7a8d";
 }
 
-// Буквы для плитки сервиса.
+// Буквы для плитки сервиса — запасной вариант без иконки.
 function fircPresetMark(p) {
   return (p.name.replace(/[^A-Za-zА-Яа-я0-9]/g, "") || p.id).slice(0, 2).toUpperCase();
+}
+
+// Плитка сервиса: иконка из каталога (как в AWG Manager), иначе буквы.
+function fircPresetIcon(p) {
+  const icon = p.icon;
+  if (!icon || !icon.svg) {
+    return `<span class="preset-tile" style="background:${fircCatColor(p.category)}">${esc(fircPresetMark(p))}</span>`;
+  }
+  const size = Math.round(40 * (icon.scale || 0.56));
+  return `<span class="preset-tile" style="background:${esc(icon.bg || "#6b7a8d")}">
+    <svg viewBox="${esc(icon.viewBox || "0 0 24 24")}" width="${size}" height="${size}"
+      xmlns="http://www.w3.org/2000/svg" style="color:#fff">${icon.svg}</svg></span>`;
 }
 
 // Окно «Каталог сервисов»: поиск, категории, выбор сервисов и туннеля.
@@ -3139,7 +3151,7 @@ async function openFircCatalogModal() {
         ${added ? '<span class="preset-badge">добавлено</span>' : ""}
         ${!added && cover ? `<span class="preset-badge preset-badge-help" title="Уже входит в составной список «${esc(cover)}»">в «${esc(cover)}»</span>` : ""}
         ${p.notice ? '<span class="preset-notice" aria-label="примечание">⚠</span>' : ""}
-        <span class="preset-tile" style="background:${fircCatColor(p.category)}">${esc(fircPresetMark(p))}</span>
+        ${fircPresetIcon(p)}
         <span class="preset-name">${esc(p.name)}</span>
       </button>`;
     }).join("") || '<div class="muted">Ничего не найдено</div>';

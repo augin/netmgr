@@ -1,8 +1,9 @@
 // Package catalog — каталог сервисов для маршрутизации по доменам.
 //
-// Данные взяты из каталога пресетов AWG Manager и встроены в netmgr:
-// внешних загрузок нет, списки правил (rule-set и текстовые) берутся
-// по URL самим демоном firc и обновляются им автоматически.
+// Данные (сервисы, правила и иконки) взяты из каталога пресетов
+// AWG Manager и встроены в netmgr: внешних загрузок нет, списки правил
+// (rule-set и текстовые) берутся по URL самим демоном firc и обновляются
+// им автоматически. Обновление каталога — scripts/gen-catalog.mjs.
 package catalog
 
 import (
@@ -24,6 +25,8 @@ type Preset struct {
 	Name string `json:"name"`
 	// Category — категория: social, media, ai, developer, cloud, gaming, block.
 	Category string `json:"category"`
+	// Icon — иконка сервиса, как в каталоге AWG Manager.
+	Icon *Icon `json:"icon,omitempty"`
 	// Notice — примечание к пресету (показывается со знаком ⚠).
 	Notice string `json:"notice,omitempty"`
 	// Sensitive — пресет про контент 18+.
@@ -45,6 +48,19 @@ type Preset struct {
 type Rule struct {
 	Type string `json:"type"`
 	Rule string `json:"rule"`
+}
+
+// Icon — иконка сервиса для плитки 40×40: фон, рисунок SVG без обёртки
+// <svg> и его масштаб внутри плитки (0.56 — половина и больше).
+type Icon struct {
+	// Bg — цвет фона плитки, например #191919.
+	Bg string `json:"bg"`
+	// SVG — рисунок: содержимое <svg>, без тега-обёртки.
+	SVG string `json:"svg"`
+	// ViewBox — система координат рисунка.
+	ViewBox string `json:"viewBox"`
+	// Scale — доля плитки, которую занимает рисунок.
+	Scale float64 `json:"scale"`
 }
 
 var (

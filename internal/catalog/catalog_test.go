@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"encoding/xml"
+	"io"
 	"strings"
 	"testing"
 )
@@ -97,6 +99,36 @@ func TestCoversPointAtKnownPresets(t *testing.T) {
 		for _, id := range p.Covers {
 			if _, ok := Find(id); !ok {
 				t.Errorf("пресет %s ссылается на неизвестный %s", p.ID, id)
+			}
+		}
+	}
+}
+
+func TestIconsAreRenderable(t *testing.T) {
+	all, _ := All()
+	for _, p := range all {
+		if p.Icon == nil {
+			t.Errorf("у пресета %s нет иконки", p.ID)
+			continue
+		}
+		if !strings.HasPrefix(p.Icon.Bg, "#") {
+			t.Errorf("пресет %s: фон %q не цвет", p.ID, p.Icon.Bg)
+		}
+		if p.Icon.Scale <= 0 || p.Icon.Scale > 1 {
+			t.Errorf("пресет %s: масштаб %v", p.ID, p.Icon.Scale)
+		}
+		// Рисунок — размеченный фрагмент SVG без обёртки и скриптов.
+		if !strings.Contains(p.Icon.SVG, "<") || strings.Contains(p.Icon.SVG, "<svg") ||
+			strings.Contains(p.Icon.SVG, "<script") {
+			t.Errorf("пресет %s: рисунок выглядит неверно: %.60q", p.ID, p.Icon.SVG)
+		}
+		dec := xml.NewDecoder(strings.NewReader("<svg>" + p.Icon.SVG + "</svg>"))
+		for {
+			if _, err := dec.Token(); err == io.EOF {
+				break
+			} else if err != nil {
+				t.Errorf("пресет %s: рисунок не разбирается как SVG: %v", p.ID, err)
+				break
 			}
 		}
 	}
