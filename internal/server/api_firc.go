@@ -121,6 +121,10 @@ func (s *Server) handleFircGroupUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	// firc принимает название и интерфейс как есть: пропущенное поле
+	// он стирает, в отличие от остальных. Пропущенные значения
+	// восстанавливаем из текущей записи группы.
+	s.fircKeepGroupFields(id, body)
 	out, err := s.fircClient.UpdateGroup(id, body)
 	if err != nil {
 		fircFail(w, err)
@@ -129,6 +133,26 @@ func (s *Server) handleFircGroupUpdate(w http.ResponseWriter, r *http.Request) {
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "firc.group.update",
 		fmt.Sprintf("%v (%s): интерфейс %v, включена %v", body["name"], id, body["interface"], body["enable"]))
 	writeJSON(w, http.StatusOK, out)
+}
+
+// fircKeepGroupFields дополняет запрос изменения группы теми полями,
+// без которых firc затирает запись: название и интерфейс.
+func (s *Server) fircKeepGroupFields(id string, body map[string]any) {
+	_, hasName := body["name"]
+	_, hasIface := body["interface"]
+	if hasName && hasIface {
+		return
+	}
+	current, err := s.fircClient.Group(id)
+	if err != nil {
+		return
+	}
+	if !hasName {
+		body["name"] = current["name"]
+	}
+	if !hasIface {
+		body["interface"] = current["interface"]
+	}
 }
 
 func (s *Server) handleFircGroupDelete(w http.ResponseWriter, r *http.Request) {

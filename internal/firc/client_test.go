@@ -85,12 +85,14 @@ func TestRuleAndGroupPaths(t *testing.T) {
 	c := fakeFirc(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.Method+" "+r.URL.Path)
 	}))
+	_, _ = c.Group("g1")
 	_, _ = c.CreateRule("g1", map[string]any{"type": "domain"})
 	_, _ = c.UpdateRule("g1", "r1", map[string]any{"type": "domain"})
 	_ = c.DeleteRule("g1", "r1")
 	_, _ = c.UpdateGroup("g1", map[string]any{"name": "x"})
 	_ = c.DeleteGroup("g1")
 	want := []string{
+		"GET /api/v1/groups/g1",
 		"POST /api/v1/groups/g1/rules",
 		"PUT /api/v1/groups/g1/rules/r1",
 		"DELETE /api/v1/groups/g1/rules/r1",

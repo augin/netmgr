@@ -118,6 +118,13 @@ func (c *Client) Groups() ([]map[string]any, error) {
 	return doc.Groups, err
 }
 
+// Group возвращает одну группу по идентификатору.
+func (c *Client) Group(id string) (map[string]any, error) {
+	var doc map[string]any
+	err := c.do("GET", "/groups/"+id, nil, nil, &doc)
+	return doc, err
+}
+
 // CreateGroup создаёт группу и сохраняет groups.yaml.
 func (c *Client) CreateGroup(group map[string]any) (map[string]any, error) {
 	var out map[string]any

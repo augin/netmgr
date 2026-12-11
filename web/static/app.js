@@ -2969,8 +2969,12 @@ function bindFircActions() {
 
   $$("[data-firc-toggle]").forEach((chk) => chk.addEventListener("change", () => {
     const id = chk.getAttribute("data-firc-toggle");
+    const group = (state.fircGroups || []).find((x) => x.id === id);
+    // firc принимает название и интерфейс как есть: без них группа
+    // их теряет, поэтому переключатель шлёт полный состав полей.
+    const body = group ? fircGroupPayload(group, { enable: chk.checked }) : { enable: chk.checked };
     act(() => api(`/api/firc/groups/${encodeURIComponent(id)}`, {
-      method: "PUT", body: { enable: chk.checked },
+      method: "PUT", body,
     }), chk.checked ? "Группа включена" : "Группа выключена");
   }));
   $$("[data-firc-edit]").forEach((btn) => btn.addEventListener("click", async () => {

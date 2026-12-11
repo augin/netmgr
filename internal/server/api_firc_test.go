@@ -84,3 +84,41 @@ func TestFircGroupsProxyAndAudit(t *testing.T) {
 		t.Errorf("создание группы не попало в журнал: %v", log)
 	}
 }
+
+func TestFircGroupUpdateKeepsNameAndInterface(t *testing.T) {
+	e := newTestEnv(t)
+	var putBody map[string]any
+	fakeFircDaemon(t, e, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/groups/g1":
+			_, _ = w.Write([]byte(`{"id":"g1","name":"GitHub","interface":"kpp","enable":true}`))
+		case r.Method == "PUT" && r.URL.Path == "/api/v1/groups/g1":
+			_ = json.NewDecoder(r.Body).Decode(&putBody)
+			_, _ = w.Write([]byte(`{"id":"g1"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	// Выключение группы без остальных полей не должно стирать имя
+	// и интерфейс: firc принимает их как есть.
+	status, _ := e.do("PUT", "/api/firc/groups/g1", map[string]any{"enable": false})
+	if status != http.StatusOK {
+		t.Fatalf("изменение: %d", status)
+	}
+	if putBody["name"] != "GitHub" || putBody["interface"] != "kpp" || putBody["enable"] != false {
+		t.Errorf("тело запроса к firc: %v", putBody)
+	}
+
+	// Переданные явно значения не подменяются.
+	putBody = nil
+	status, _ = e.do("PUT", "/api/firc/groups/g1", map[string]any{
+		"name": "Новое имя", "interface": "test1", "enable": true,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("переименование: %d", status)
+	}
+	if putBody["name"] != "Новое имя" || putBody["interface"] != "test1" {
+		t.Errorf("явные поля затёрты: %v", putBody)
+	}
+}
