@@ -3155,6 +3155,8 @@ async function openFircCatalogModal() {
     const list = presets.filter((p) =>
       (!category || p.category === category) &&
       (!q || `${p.name} ${p.id} ${p.notice || ""}`.toLowerCase().includes(q)));
+    // Составные списки — вверху сетки, крупные вперёд.
+    list.sort((a, b) => (b.covers || []).length - (a.covers || []).length);
     $("#fc-count", body).textContent = `${list.length} сервисов`;
     $("#fc-grid", body).innerHTML = list.map((p) => {
       const added = addedNames.has(p.name);
