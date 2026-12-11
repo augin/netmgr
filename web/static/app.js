@@ -226,10 +226,7 @@ function updateMonitoring(data) {
 
   (data.interfaces || []).forEach((i) => {
     const chartHost = document.getElementById("chart-" + i.name);
-    // Пока мышь над графиком, он не перерисовывается.
-    if (chartHost && !(chartHoverWrap && chartHoverWrap.contains(chartHost))) {
-      chartHost.innerHTML = speedChartSVG(i.name);
-    }
+    if (chartHost) chartHost.innerHTML = speedChartSVG(i.name);
 
     const last = traffic.samples[traffic.samples.length - 1];
     const cur = last && last.ifaces[i.name];
@@ -246,6 +243,10 @@ function updateMonitoring(data) {
     const maxEl = document.getElementById("chartmax-" + i.name);
     if (maxEl) maxEl.textContent = fmtBits(chartMax(i.name));
   });
+
+  // Графики перерисованы — вернуть полосу под курсор, если мышь
+  // осталась над графиком.
+  applyChartHover();
 
   const hist = (key) => traffic.samples.map((s) => (s[key] == null ? 0 : s[key]));
   const sparkCpu = $("#spark-cpu");
@@ -307,6 +308,10 @@ function speedChartSVG(name) {
   const area = (key) =>
     `${padL},${(H - padB).toFixed(1)} ${line(key)} ${x(series.length - 1).toFixed(1)},${(H - padB).toFixed(1)}`;
 
+  // Данные именно этой отрисовки: наведение сверяется с кривой
+  // на экране, а не с живым массивом опроса.
+  chartDrawn[name] = { series, max };
+
   const safe = name.replace(/[^a-zA-Z0-9]/g, "");
   const tFmt = (ts) => new Date(ts * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
@@ -352,9 +357,11 @@ function sparklineSVG(values, max) {
   return `<svg class="spark" width="${W}" height="${H}"><g>${bars}</g></svg>`;
 }
 
-// Подсказка и вертикальная полоса при наведении на график
-// (делегирование — переживает перерисовку SVG).
-let chartHoverWrap = null;
+// Наведение на график: плавная вертикальная полоса по курсору и
+// значения, снятые с нарисованной кривой (делегирование — переживает
+// перерисовку SVG).
+const chartDrawn = {}; // данные последней отрисовки: {series, max}
+let chartHover = null; // где мышь: {name, clientX, clientY}
 
 function bindChartTooltip() {
   // Слушатель вешаем на корневой контейнер: графики живут в разных
@@ -365,80 +372,88 @@ function bindChartTooltip() {
 
   host.addEventListener("mousemove", (e) => {
     const svg = e.target.closest(".chart-svg");
-    hideChartTooltip();
     if (!svg) {
-      chartHoverWrap = null;
+      hideChartTooltip();
       return;
     }
-    const name = svg.dataset.iface;
-    const series = traffic.samples;
-    if (series.length < 2) return;
-
-    // Точные координаты внутри viewBox: масштаб и поля графика не
-    // сбивают прицел, полоса встаёт ровно под курсор.
-    const pt = svg.createSVGPoint();
-    pt.x = e.clientX;
-    pt.y = e.clientY;
-    const user = pt.matrixTransform(svg.getScreenCTM().inverse());
-    const { W, H, padL, padR, padT, padB } = CHART_GEO;
-    const rel = Math.max(0, Math.min(1, (user.x - padL) / (W - padL - padR)));
-    const idx = Math.round(rel * (series.length - 1));
-    const sample = series[idx];
-    const cur = sample && sample.ifaces[name];
-    const tip = document.getElementById("tip-" + name);
-    const wrap = svg.closest(".chart-wrap");
-    if (!tip || !wrap || !cur) return;
-
-    // Полоса и точки — на выбранном замере.
-    const px = padL + (idx / (series.length - 1)) * (W - padL - padR);
-    const max = chartMax(name);
-    const py = (v) => padT + (1 - v / max) * (H - padT - padB);
-    const hover = svg.querySelector(".chart-hover");
-    if (hover) {
-      hover.setAttribute("visibility", "visible");
-      const band = hover.querySelector(".chart-hover-band");
-      band.setAttribute("x", (px - 4.5).toFixed(1));
-      const line = hover.querySelector(".chart-hover-line");
-      line.setAttribute("x1", px.toFixed(1));
-      line.setAttribute("x2", px.toFixed(1));
-      const drx = hover.querySelector(".dot-rx");
-      drx.setAttribute("cx", px.toFixed(1));
-      drx.setAttribute("cy", py(cur.rxRate).toFixed(1));
-      const dtx = hover.querySelector(".dot-tx");
-      dtx.setAttribute("cx", px.toFixed(1));
-      dtx.setAttribute("cy", py(cur.txRate).toFixed(1));
-    }
-
-    tip.innerHTML = `
-      <div class="tt-time">${esc(new Date(sample.t * 1000).toLocaleTimeString("ru-RU"))}</div>
-      <div class="tt-row"><span class="chart-dot dot-rx"></span><span>Прием</span><strong>${esc(fmtBits(cur.rxRate))}</strong></div>
-      <div class="tt-row"><span class="chart-dot dot-tx"></span><span>Передача</span><strong>${esc(fmtBits(cur.txRate))}</strong></div>`;
-    tip.classList.remove("hidden");
-
-    // Подсказка — у вертикальной линии, а не у курсора.
-    const screen = svg.createSVGPoint();
-    screen.x = px;
-    screen.y = padT;
-    const at = screen.matrixTransform(svg.getScreenCTM());
-    const wrapRect = wrap.getBoundingClientRect();
-    const lineX = at.x - wrapRect.left;
-    let left = lineX + 12;
-    if (left + 170 > wrapRect.width) left = lineX - 182;
-    tip.style.left = `${Math.max(0, left)}px`;
-    tip.style.top = `${Math.max(0, at.y - wrapRect.top + 4)}px`;
-
-    // Пока мышь над графиком, он не перерисовывается — подсказка
-    // не прыгает и не гаснет.
-    chartHoverWrap = wrap;
+    chartHover = { name: svg.dataset.iface, clientX: e.clientX, clientY: e.clientY };
+    applyChartHover();
   });
 
-  host.addEventListener("mouseleave", () => {
+  host.addEventListener("mouseleave", hideChartTooltip);
+}
+
+// Рисует полосу и подсказку по сохранённой позиции мыши: вызывается
+// при движении мыши и после каждой перерисовки графика.
+function applyChartHover() {
+  if (!chartHover) return;
+  const svg = $$("#view .chart-svg").find((s) => s.dataset.iface === chartHover.name);
+  const drawn = chartDrawn[chartHover.name];
+  const tip = document.getElementById("tip-" + chartHover.name);
+  const wrap = svg && svg.closest(".chart-wrap");
+  if (!svg || !drawn || !tip || !wrap || drawn.series.length < 2) {
     hideChartTooltip();
-    chartHoverWrap = null;
-  });
+    return;
+  }
+  const { series, max } = drawn;
+  const { W, H, padL, padR, padT, padB } = CHART_GEO;
+
+  // Точные координаты внутри viewBox: полоса идёт плавно по курсору,
+  // без прыжков между замерами.
+  const pt = svg.createSVGPoint();
+  pt.x = chartHover.clientX;
+  pt.y = chartHover.clientY;
+  const user = pt.matrixTransform(svg.getScreenCTM().inverse());
+  const px = Math.max(padL, Math.min(W - padR, user.x));
+
+  // Значения снимаются с кривой под полосой: линейная вставка между
+  // соседними замерами ровно повторяет нарисованную линию.
+  const f = ((px - padL) / (W - padL - padR)) * (series.length - 1);
+  const i0 = Math.max(0, Math.min(series.length - 1, Math.floor(f)));
+  const i1 = Math.min(series.length - 1, i0 + 1);
+  const w = Math.max(0, Math.min(1, f - i0));
+  const mix = (key) => series[i0][key] * (1 - w) + series[i1][key] * w;
+  const rx = mix("rx");
+  const tx = mix("tx");
+  const t = series[i0].t * (1 - w) + series[i1].t * w;
+  const y = (v) => padT + (1 - v / max) * (H - padT - padB);
+
+  const hover = svg.querySelector(".chart-hover");
+  if (hover) {
+    hover.setAttribute("visibility", "visible");
+    hover.querySelector(".chart-hover-band").setAttribute("x", (px - 4.5).toFixed(1));
+    const line = hover.querySelector(".chart-hover-line");
+    line.setAttribute("x1", px.toFixed(1));
+    line.setAttribute("x2", px.toFixed(1));
+    const drx = hover.querySelector(".dot-rx");
+    drx.setAttribute("cx", px.toFixed(1));
+    drx.setAttribute("cy", y(rx).toFixed(1));
+    const dtx = hover.querySelector(".dot-tx");
+    dtx.setAttribute("cx", px.toFixed(1));
+    dtx.setAttribute("cy", y(tx).toFixed(1));
+  }
+
+  tip.innerHTML = `
+    <div class="tt-time">${esc(new Date(t * 1000).toLocaleTimeString("ru-RU"))}</div>
+    <div class="tt-row"><span class="chart-dot dot-rx"></span><span>Прием</span><strong>${esc(fmtBits(rx))}</strong></div>
+    <div class="tt-row"><span class="chart-dot dot-tx"></span><span>Передача</span><strong>${esc(fmtBits(tx))}</strong></div>`;
+  tip.classList.remove("hidden");
+
+  // Подсказка — у вертикальной полосы, а не у курсора.
+  const at = svg.createSVGPoint();
+  at.x = px;
+  at.y = padT;
+  const scr = at.matrixTransform(svg.getScreenCTM());
+  const wrapRect = wrap.getBoundingClientRect();
+  const lineX = scr.x - wrapRect.left;
+  let left = lineX + 12;
+  if (left + 170 > wrapRect.width) left = lineX - 182;
+  tip.style.left = `${Math.max(0, left)}px`;
+  tip.style.top = `${Math.max(0, scr.y - wrapRect.top + 4)}px`;
 }
 
 function hideChartTooltip() {
+  chartHover = null;
   $$(".chart-tooltip").forEach((t) => t.classList.add("hidden"));
   $$(".chart-hover").forEach((g) => g.setAttribute("visibility", "hidden"));
 }
