@@ -208,3 +208,22 @@ func TestKeys(t *testing.T) {
 		t.Errorf("ключ должен быть в стандартном base64: %q", priv)
 	}
 }
+
+func TestParseDump(t *testing.T) {
+	dump := "privkey\tpubkey\t51820\t0\n" +
+		"aaaaaaaa\t(none)\t185.18.6.47:51234\t10.0.0.2/32\t1700000000\t123\t456\t25\n"
+	st := parseDump([]byte(dump))
+	if !st.Up || st.ListenPort != 51820 {
+		t.Errorf("состояние интерфейса: %+v", st)
+	}
+	if len(st.Peers) != 1 {
+		t.Fatalf("пиров: %d", len(st.Peers))
+	}
+	// Endpoint пира — адрес, с которого клиент подключился.
+	if st.Peers[0].Endpoint != "185.18.6.47:51234" {
+		t.Errorf("endpoint пира: %q", st.Peers[0].Endpoint)
+	}
+	if st.Peers[0].LastHandshake != 1700000000 || st.Peers[0].Rx != 123 || st.Peers[0].Tx != 456 {
+		t.Errorf("состояние пира: %+v", st.Peers[0])
+	}
+}

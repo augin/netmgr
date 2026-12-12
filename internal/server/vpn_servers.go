@@ -106,7 +106,7 @@ func (s *Server) buildServerView(kind string, t *vpn.Tunnel) vpnServerView {
 			PublicKey:     p.PublicKey,
 			Seg:           clientSeg(p.PublicKey),
 			AllowedIPs:    p.AllowedIPs,
-			Endpoint:      p.Endpoint,
+			Endpoint:      ps.Endpoint,
 			IP:            firstIP(p.AllowedIPs),
 			Online:        ps.LastHandshake > 0 && now-ps.LastHandshake < peerOnlineWindow,
 			LastHandshake: ps.LastHandshake,

@@ -65,7 +65,11 @@ func Status(kind, id string) TunnelStatus {
 		// Туннель выключен или утилита недоступна — состояние «вниз».
 		return TunnelStatus{Message: "туннель выключен"}
 	}
+	return parseDump(out)
+}
 
+// parseDump разбирает вывод `wg show <id> dump`.
+func parseDump(out []byte) TunnelStatus {
 	status := TunnelStatus{}
 	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
 	for i, line := range lines {

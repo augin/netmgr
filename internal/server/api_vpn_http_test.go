@@ -275,3 +275,26 @@ func TestVPNServerDeleteReportsSaveFailure(t *testing.T) {
 func clientSegOf(pub string) string {
 	return clientSeg(pub)
 }
+
+func TestVPNServerClientEndpoint(t *testing.T) {
+	e := newTestEnv(t)
+	createWGServer(t, e, "srv1")
+	if status, _ := e.do("POST", "/api/vpn-servers/wireguard/srv1/clients",
+		map[string]any{"name": "phone"}); status != http.StatusOK {
+		t.Fatalf("клиент: %d", status)
+	}
+	// Endpoint клиента — адрес, с которого он подключился (из состояния
+	// туннеля); пока туннель не работает, его нет.
+	srv := e.serverByID("srv1")
+	clients, _ := srv["clients"].([]any)
+	if len(clients) == 0 {
+		t.Fatal("клиенты не показаны")
+	}
+	c := clients[0].(map[string]any)
+	if _, ok := c["endpoint"]; !ok {
+		t.Errorf("нет поля endpoint: %v", c)
+	}
+	if c["endpoint"] != "" {
+		t.Errorf("endpoint при остановленном туннеле: %v", c["endpoint"])
+	}
+}
