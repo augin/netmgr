@@ -326,12 +326,12 @@ function speedChartSVG(name) {
     <svg class="chart-svg" viewBox="0 0 ${W} ${H}" data-iface="${esc(name)}">
       <defs>
         <linearGradient id="rxg${safe}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#26a269" stop-opacity="0.30"/>
-          <stop offset="100%" stop-color="#26a269" stop-opacity="0.02"/>
+          <stop offset="0%" class="chart-stop-rx-top"/>
+          <stop offset="100%" class="chart-stop-rx-bottom"/>
         </linearGradient>
         <linearGradient id="txg${safe}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#1a7ee0" stop-opacity="0.30"/>
-          <stop offset="100%" stop-color="#1a7ee0" stop-opacity="0.02"/>
+          <stop offset="0%" class="chart-stop-tx-top"/>
+          <stop offset="100%" class="chart-stop-tx-bottom"/>
         </linearGradient>
       </defs>
       <rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" class="chart-frame"/>

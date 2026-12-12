@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>netmgr — управление сетью</title>
+  <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -63,6 +64,11 @@
       <header class="topbar">
         <h1 id="page-title">Мониторинг</h1>
         <div class="userbox" id="userbox">
+          <div class="seg theme-seg" role="group" aria-label="Тема оформления">
+            <button type="button" data-theme-mode="auto">Авто</button>
+            <button type="button" data-theme-mode="light">Светлая</button>
+            <button type="button" data-theme-mode="dark">Тёмная</button>
+          </div>
           <div class="user">
             <span class="avatar" id="avatar">A</span>
             <span id="username"></span>
