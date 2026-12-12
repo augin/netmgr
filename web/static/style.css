@@ -31,7 +31,7 @@
   --overlay: rgba(23, 39, 51, 0.45);
   --shadow-modal: 0 24px 70px rgba(15, 30, 50, 0.3);
   --shadow-toast: 0 10px 34px rgba(15, 30, 50, 0.22);
-  --spark: #0098d9;
+  --chart-bg: #f6f8fb;
   --chart-fill-top: 0.3;
   --chart-fill-bottom: 0.02;
   color-scheme: light;
@@ -67,7 +67,7 @@
   --overlay: rgba(0, 0, 0, 0.6);
   --shadow-modal: 0 24px 70px rgba(0, 0, 0, 0.6);
   --shadow-toast: 0 10px 34px rgba(0, 0, 0, 0.5);
-  --spark: #4a9cf0;
+  --chart-bg: #131d29;
   --chart-fill-top: 0.4;
   --chart-fill-bottom: 0.04;
   color-scheme: dark;
@@ -133,8 +133,8 @@ html, body {
 }
 .topbar h1 { font-size: 23px; margin: 0; font-weight: 700; }
 .userbox { display: flex; align-items: center; gap: 12px; }
-.theme-seg { font-size: 13px; }
-.theme-seg button { padding: 6px 11px; }
+.theme-seg button { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 30px; padding: 0; }
+.theme-icon { width: 17px; height: 17px; }
 .user {
   display: flex;
   align-items: center;
@@ -273,7 +273,7 @@ html, body {
   width: 100%;
   height: auto;
   display: block;
-  background: var(--bg-soft);
+  background: var(--chart-bg);
   border-radius: 8px;
 }
 .chart-hover-band { fill: var(--accent); opacity: 0.08; }
@@ -328,7 +328,7 @@ html, body {
   justify-content: space-between;
 }
 .chart-tooltip .tt-row .chart-dot { margin-right: auto; }
-.spark-bar { fill: var(--spark); fill-opacity: 0.7; }
+.spark-bar { fill: var(--accent); fill-opacity: 0.7; }
 .spark { vertical-align: middle; }
 .sys-chart { display: inline-flex; align-items: center; gap: 10px; }
 
