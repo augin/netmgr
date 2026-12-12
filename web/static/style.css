@@ -133,8 +133,8 @@ html, body {
 }
 .topbar h1 { font-size: 23px; margin: 0; font-weight: 700; }
 .userbox { display: flex; align-items: center; gap: 12px; }
-.theme-seg button { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 30px; padding: 0; }
-.theme-icon { width: 17px; height: 17px; }
+.theme-seg button { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 34px; padding: 0; }
+.theme-icon { width: 21px; height: 21px; }
 .user {
   display: flex;
   align-items: center;
