@@ -626,9 +626,10 @@ function confirmDialog(title, text, onConfirm) {
 /* ================= вход ================= */
 
 function setChrome(authed) {
-  $("#sidebar").style.display = authed ? "" : "none";
-  $("#userbox").style.display = authed ? "" : "none";
-  $("#page-title").style.display = authed ? "" : "none";
+  // Оболочка скрыта в разметке по умолчанию: до входа видна только форма.
+  $("#sidebar").classList.toggle("hidden", !authed);
+  $("#userbox").classList.toggle("hidden", !authed);
+  $("#page-title").classList.toggle("hidden", !authed);
   if (authed && state.user) {
     $("#username").textContent = state.user;
     $("#avatar").textContent = (state.user[0] || "A").toUpperCase();
