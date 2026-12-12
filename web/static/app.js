@@ -212,8 +212,14 @@ async function sampleTraffic() {
     });
 
     traffic.last = { t: now, ifaces: raw, cpu: data.cpu };
-    traffic.samples.push({ t: now, ifaces, cpuPct, memPct });
-    while (traffic.samples.length > traffic.limit) traffic.samples.shift();
+    if (Array.isArray(data.samples) && data.samples.length) {
+      // Историю ведёт служба — графики после перезагрузки страницы
+      // продолжаются с прежней историей, а не с нуля.
+      traffic.samples = data.samples.slice(-traffic.limit);
+    } else {
+      traffic.samples.push({ t: now, ifaces, cpuPct, memPct });
+      while (traffic.samples.length > traffic.limit) traffic.samples.shift();
+    }
 
     updateMonitoring(data);
   } catch (e) {

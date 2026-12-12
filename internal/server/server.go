@@ -53,6 +53,8 @@ type Server struct {
 	monitorSnapshot func() ([]conntrack.Flow, error)
 	// fircResolve — DNS-запрос через прокси firc; в тестах подменяется.
 	fircResolve func(name string) (int, error)
+	// traffic — буфер замеров для графиков «Мониторинга».
+	traffic *trafficHistory
 
 	mu    sync.Mutex
 	state *firewall.State
@@ -100,6 +102,7 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 		challenges:      map[string]string{},
 	}
 	s.sessions.SetCredentials(cfg.Username, cfg.PasswordHash)
+	s.traffic = newTrafficHistory(s.live)
 	s.applier.OnChange = func(action, detail string) {
 		s.audit.Log("system", "-", action, detail)
 	}
@@ -213,6 +216,7 @@ func (s *Server) Run() error {
 	stop := make(chan struct{})
 	go s.sessions.PurgePeriodically(stop)
 	go s.tlsRenewLoop(stop)
+	go s.trafficLoop(stop)
 
 	// Глобальные DNS: форвардер DoT и /etc/resolv.conf.
 	if err := s.applyDNS(s.currentState().DNS); err != nil {

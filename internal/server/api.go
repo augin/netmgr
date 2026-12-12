@@ -226,6 +226,9 @@ func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]any{"interfaces": list}
+	// История замеров — чтобы графики после перезагрузки страницы
+	// продолжались, а не начинались с нуля.
+	resp["samples"] = s.traffic.snapshot()
 	if total, idle, err := sysinfo.CPU(); err == nil {
 		resp["cpu"] = map[string]any{"total": total, "idle": idle}
 	}
