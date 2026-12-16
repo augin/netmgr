@@ -4777,7 +4777,9 @@ async function fjStartFromForm() {
     toast("Подбор запущен");
     const d = await api("/api/warp/findjunk");
     state.warpFj = d.findjunk || null;
-    refreshObfsDialog();
+    // render() запускает опрос: без него таймер, запущенный при
+    // «не идёт», не поднимется и строки попыток не обновятся.
+    render();
   } catch (err) {
     toast(err.message, "err");
   }
@@ -4832,7 +4834,7 @@ function openWarpObfsDialog(tab) {
         await api("/api/warp/findjunk/stop", { method: "POST", body: {} });
         const d = await api("/api/warp/findjunk");
         state.warpFj = d.findjunk || null;
-        refreshObfsDialog();
+        render();
       } catch (err) {
         toast(err.message, "err");
       }
