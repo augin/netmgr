@@ -220,12 +220,13 @@ func (s *Server) wanIP() string {
 // handleVPNServerCreate — создание сервера VPN (новый конфиг с ListenPort).
 func (s *Server) handleVPNServerCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Kind       string `json:"kind"`
-		ID         string `json:"id"`
-		Name       string `json:"name"`
-		Address    string `json:"address"`
-		ListenPort int    `json:"listen_port"`
-		MTU        int    `json:"mtu"`
+		Kind       string             `json:"kind"`
+		ID         string             `json:"id"`
+		Name       string             `json:"name"`
+		Address    string             `json:"address"`
+		ListenPort int                `json:"listen_port"`
+		MTU        int                `json:"mtu"`
+		Amnezia    *vpn.AmneziaParams `json:"amnezia"` // параметры обфускации AWG
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -233,6 +234,14 @@ func (s *Server) handleVPNServerCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validVPNKind(req.Kind) {
 		writeError(w, http.StatusBadRequest, "недопустимый тип сервера")
+		return
+	}
+	if req.Amnezia != nil && req.Kind != vpn.KindAWG {
+		writeError(w, http.StatusBadRequest, "обфускация — только для AmneziaWG")
+		return
+	}
+	if msg := vpn.ValidateAmnezia(req.Amnezia); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	req.ID = strings.TrimSpace(req.ID)
@@ -261,6 +270,14 @@ func (s *Server) handleVPNServerCreate(w http.ResponseWriter, r *http.Request) {
 		PublicKey:  pub,
 		ListenPort: req.ListenPort,
 		MTU:        req.MTU,
+	}
+	if req.Kind == vpn.KindAWG {
+		// Без параметров обфускации AWG-сервер работает как обычный
+		// WireGuard, и конфиги клиентов уходят без обфускации.
+		t.Amnezia = req.Amnezia
+		if t.Amnezia == nil {
+			t.Amnezia = vpn.GenerateAmnezia()
+		}
 	}
 	if err := t.Save(req.Kind); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -358,6 +375,10 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.Amnezia != nil {
 		if kind != vpn.KindAWG {
 			writeError(w, http.StatusBadRequest, "обфускация — только для AmneziaWG")
+			return
+		}
+		if msg := vpn.ValidateAmnezia(req.Amnezia); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
 			return
 		}
 		t.Amnezia = req.Amnezia

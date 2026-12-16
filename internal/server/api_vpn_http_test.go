@@ -298,3 +298,85 @@ func TestVPNServerClientEndpoint(t *testing.T) {
 		t.Errorf("endpoint при остановленном туннеле: %v", c["endpoint"])
 	}
 }
+
+// TestVPNServerCreateAWGObfs — AWG-сервер без параметров обфускации
+// получает сгенерированные, и они попадают в конфиги клиентов.
+func TestVPNServerCreateAWGObfs(t *testing.T) {
+	e := newTestEnv(t)
+	status, out := e.do("POST", "/api/vpn-servers", map[string]any{
+		"kind": "awg", "id": "awg1", "name": "Тест AWG",
+		"address": "192.0.2.1/24", "listen_port": 51821,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("создание: %d %v", status, out)
+	}
+	srv := out["server"].(map[string]any)
+	a, _ := srv["amnezia"].(map[string]any)
+	if a == nil {
+		t.Fatal("после создания нет параметров обфускации")
+	}
+	if jc := a["jc"].(float64); jc < 3 || jc > 8 {
+		t.Errorf("Jc: %v", jc)
+	}
+	// Конфиг сервера содержит параметры.
+	tun, err := vpn.Read(vpn.KindAWG, "awg1")
+	if err != nil || tun.Amnezia == nil {
+		t.Fatalf("конфиг сервера: %v", err)
+	}
+	// Клиент получает конфиг с обфускацией.
+	status, _ = e.do("POST", "/api/vpn-servers/awg/awg1/clients",
+		map[string]any{"name": "phone"})
+	if status != http.StatusOK {
+		t.Fatalf("клиент: %d", status)
+	}
+	srv = e.serverByID("awg1")
+	clients, _ := srv["clients"].([]any)
+	seg := clients[0].(map[string]any)["seg"].(string)
+	_, body := e.raw("GET", "/api/vpn-servers/awg/awg1/clients/"+seg+"/conf", nil, false)
+	conf := string(body)
+	for _, want := range []string{"Jc = ", "Jmin = ", "Jmax = ", "S1 = ", "S2 = ", "H1 = ", "H4 = "} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("нет %q в конфиге клиента:\n%s", want, conf)
+		}
+	}
+}
+
+// TestVPNServerCreateObfsRules — обфускация только для AWG и с проверкой.
+func TestVPNServerCreateObfsRules(t *testing.T) {
+	e := newTestEnv(t)
+	amnezia := map[string]any{"jc": 4, "jmin": 64, "jmax": 128,
+		"s1": 20, "s2": 25, "h1": 100000001, "h2": 1200000001,
+		"h3": 2400000001, "h4": 3600000001}
+	// WireGuard с обфускацией — отказ.
+	status, _ := e.do("POST", "/api/vpn-servers", map[string]any{
+		"kind": "wireguard", "id": "wg1", "address": "192.0.2.1/24",
+		"listen_port": 51820, "amnezia": amnezia,
+	})
+	if status != http.StatusBadRequest {
+		t.Errorf("WG с обфускацией: %d, ожидался отказ", status)
+	}
+	// AWG с явными параметрами — сохраняются как есть.
+	status, out := e.do("POST", "/api/vpn-servers", map[string]any{
+		"kind": "awg", "id": "awg2", "address": "192.0.2.1/24",
+		"listen_port": 51821, "amnezia": amnezia,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("AWG: %d %v", status, out)
+	}
+	tun, err := vpn.Read(vpn.KindAWG, "awg2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tun.Amnezia == nil || tun.Amnezia.Jc != 4 || tun.Amnezia.H4 != 3600000001 {
+		t.Errorf("сохранённые параметры: %+v", tun.Amnezia)
+	}
+	// Некорректные параметры — отказ.
+	status, _ = e.do("POST", "/api/vpn-servers", map[string]any{
+		"kind": "awg", "id": "awg3", "address": "192.0.2.1/24",
+		"listen_port": 51822,
+		"amnezia":     map[string]any{"jc": 4, "jmin": 100, "jmax": 50},
+	})
+	if status != http.StatusBadRequest {
+		t.Errorf("Jmin>Jmax: %d, ожидался отказ", status)
+	}
+}

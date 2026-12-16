@@ -2674,9 +2674,31 @@ function openVpnServerSettings(s) {
   ]);
 }
 
+// Случайные параметры обфускации AWG — диапазоны как в awg-manager
+// (asc-generator.ts): Jc 3–8, Jmin 64–128, Jmax 256–512, S1/S2 15–32,
+// H1–H4 из разнесённых баз с отступом до 4 млн.
+function genAmnezia() {
+  const rnd = (a, b) => Math.floor(Math.random() * (b - a + 1)) + a;
+  const bases = [100000000, 1200000000, 2400000000, 3600000000];
+  const h = bases.map((b) => b + rnd(0, 4000000));
+  return {
+    jc: rnd(3, 8), jmin: rnd(64, 128), jmax: rnd(256, 512),
+    s1: rnd(15, 32), s2: rnd(15, 32),
+    h1: h[0], h2: h[1], h3: h[2], h4: h[3],
+  };
+}
+
+// Заполнить поля формы параметров обфускации значениями.
+function fillObfsFields(root, p) {
+  const set = (id, v) => { const el = $(`#${id}`, root); if (el) el.value = v; };
+  set("vob-jc", p.jc); set("vob-jmin", p.jmin); set("vob-jmax", p.jmax);
+  set("vob-s1", p.s1); set("vob-s2", p.s2);
+  set("vob-h1", p.h1); set("vob-h2", p.h2); set("vob-h3", p.h3); set("vob-h4", p.h4);
+}
+
 // Форма параметров обфускации AmneziaWG.
 function openVpnObfuscation(s) {
-  const a = s.amnezia || { jc: 4, jmin: 70, jmax: 40, s1: 0, s2: 0, h1: 0, h2: 0, h3: 0, h4: 0 };
+  const a = s.amnezia || genAmnezia();
   const num = (id, label, val, help) => fld(id, label, String(val == null ? 0 : val), { type: "number", help });
   const body = el(`<div class="form-grid">
     ${num("vob-jc", "Jc", a.jc, "Число подделываемых пакетов (0–255)")}
@@ -2688,6 +2710,9 @@ function openVpnObfuscation(s) {
     ${num("vob-h2", "H2", a.h2, "Хеш-последовательность 2")}
     ${num("vob-h3", "H3", a.h3, "Хеш-последовательность 3")}
     ${num("vob-h4", "H4", a.h4, "Хеш-последовательность 4")}
+  </div>
+  <div class="row mt-14">
+    <button class="btn btn-sm" id="vob-gen" type="button">Сгенерировать случайные</button>
   </div>`);
 
   openModal(`Обфускация — ${s.name}`, body, [
@@ -2715,6 +2740,7 @@ function openVpnObfuscation(s) {
       },
     },
   ]);
+  $("#vob-gen", body).addEventListener("click", () => fillObfsFields(body, genAmnezia()));
 }
 
 // Форма нового сервера VPN.
@@ -4627,7 +4653,7 @@ function openVpnModal(tun, kind, forceNew) {
     id: "", name: "", address: "", private_key: "", listen_port: "", dns: "", mtu: "",
     peers: [],
   };
-  const a = t.amnezia || { jc: 4, jmin: 40, jmax: 70, s1: 0, s2: 0, h1: 1, h2: 2, h3: 3, h4: 4 };
+  const a = t.amnezia || genAmnezia();
 
   const peerRow = (p) => `
     <div class="vpn-peer-row">
