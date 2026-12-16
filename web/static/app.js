@@ -4786,7 +4786,7 @@ async function applyFjAttempt(i) {
     toast(err.message, "err");
     return;
   }
-  toast(`Набор #${a.n} применён — активен для .conf и туннелей`);
+  toast(`Набор #${a.n} применён — для .conf и новых туннелей; в туннеле — через «Подменить»`);
   refreshObfsDialog();
   render();
 }
@@ -4871,7 +4871,7 @@ function openWarpObfsDialog(tab) {
         warpScanOpts.jmin = jmin;
         warpScanOpts.jmax = jmax;
         closeModal();
-        toast("Обфускация сохранена — действует для .conf и туннелей");
+        toast("Обфускация сохранена — для .conf и новых туннелей; в туннеле — через «Подменить»");
         render();
       },
     });
@@ -4915,7 +4915,7 @@ async function openWarpReplaceDialog(endpoint) {
   const opts = items.map((it, i) =>
     [String(i), `${it.t.name || it.t.id} (${it.kind})`]);
   const body = el(`<div>${sel("wrep-tun", "Туннель", "0", opts,
-    { help: "Endpoint первого пира будет заменён на " + endpoint })}</div>`);
+    { help: "Endpoint первого пира будет заменён на " + endpoint + ", а обфускация туннеля — на активную" })}</div>`);
   openModal("Подменить узел", body, [
     { label: "Отмена", onClick: closeModal },
     {
@@ -4924,16 +4924,15 @@ async function openWarpReplaceDialog(endpoint) {
       onClick: async (root) => {
         const it = items[parseInt($("#wrep-tun", root).value, 10)];
         if (!it) return;
-        if (!it.t.peers || !it.t.peers.length) {
-          toast("В туннеле нет пиров", "err");
-          return;
-        }
-        it.t.peers[0].endpoint = endpoint;
         try {
-          await api(`/api/vpn/${it.kind}/${encodeURIComponent(it.t.id)}`,
-            { method: "PUT", body: it.t });
+          // Подмена: endpoint + активная обфускация (только здесь она
+          // применяется к туннелю — подбор параметры не меняет).
+          await api("/api/warp/tunnel/swap", { method: "POST", body: {
+            kind: it.kind, id: it.t.id, endpoint,
+          } });
           closeModal();
-          toast(`Узел туннеля ${it.t.id} заменён — перезапустите его`);
+          toast(`Узел туннеля ${it.t.id} заменён` +
+            (it.kind === "awg" ? " — применена активная обфускация" : ""));
           render();
         } catch (err) {
           toast(err.message, "err");

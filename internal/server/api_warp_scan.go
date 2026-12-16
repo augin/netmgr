@@ -104,13 +104,6 @@ func (s *Server) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request)
 		}
 		acct.Obfs = obfs
 		detail = fmt.Sprintf("obfs: Jc %d (%d–%d) %s", obfs.Jc, obfs.Jmin, obfs.Jmax, obfs.Profile)
-		if n, err := s.syncWarpTunnels(acct); err != nil {
-			writeError(w, http.StatusInternalServerError,
-				"обфускация сохранена, но туннели не обновлены: "+err.Error())
-			return
-		} else if n > 0 {
-			detail += fmt.Sprintf("; туннелей обновлено: %d", n)
-		}
 	}
 	if detail == "" {
 		writeError(w, http.StatusBadRequest, "укажите endpoint, address или obfs")

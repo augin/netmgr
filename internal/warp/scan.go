@@ -66,11 +66,9 @@ type ScanParams struct {
 	AllowedCountries []string `json:"allowed_countries,omitempty"`
 	ProbeTG          bool     `json:"probe_tg,omitempty"` // Telegram внутри туннеля
 	Autopick         bool     `json:"autopick,omitempty"` // подбор обфускации перед сканом
-	// applyObfs — сохранить обфускацию скана как активную. Обычный
-	// скан НЕ меняет сохранённые параметры (иначе авто-подобранный
-	// домен затирает то, что применил пользователь); применяют
-	// только явные действия: автоподбор, диалог, кнопка «Применено».
-	applyObfs bool
+	// Скан никогда не меняет активную обфускацию и туннели: параметры
+	// применяются только явными действиями (диалог, «Применить»,
+	// «Подменить»).
 }
 
 func (p ScanParams) withDefaults() ScanParams {
@@ -461,10 +459,6 @@ type Scanner struct {
 	// pending — скан, ожидающий окончания автоподбора обфускации.
 	pendingMu sync.Mutex
 	pending   *pendingScan
-
-	// OnObfs — вызывается, когда скан обновил обфускацию аккаунта
-	// (сервер сохраняет файл; в тестах не задаётся).
-	OnObfs func(*Account)
 }
 
 // pendingScan — отложенный скан: стартует после find-junk с лучшим
@@ -543,14 +537,6 @@ func (sc *Scanner) Start(acct *Account, params ScanParams) error {
 			}
 			awgInfo.Profile = prof
 			awgInfo.Domain = res.Domain
-			// Обфускация скана становится активной для конфигов
-			// клиентов только по явному решению (см. applyObfs).
-			if p.applyObfs {
-				acct.Obfs = obfsFrom(res, p.Jc, p.Jmin, p.Jmax)
-				if sc.OnObfs != nil {
-					sc.OnObfs(acct)
-				}
-			}
 		}
 	}
 	prefixes := p.Prefixes

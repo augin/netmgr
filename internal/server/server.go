@@ -106,21 +106,6 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 		challenges:      map[string]string{},
 	}
 	s.sessions.SetCredentials(cfg.Username, cfg.PasswordHash)
-	// Скан обновил обфускацию — сохраняем: она попадает в .conf
-	// клиентов и создаваемые туннели.
-	s.warpScanner.OnObfs = func(a *warp.Account) {
-		if err := warp.Save(a); err != nil {
-			log.Printf("warp: не удалось сохранить обфускацию: %v", err)
-			return
-		}
-		// Результат автоподбора применяется и к туннелям WARP —
-		// чип показывает то, что реально применяется.
-		if n, err := s.syncWarpTunnels(a); err != nil {
-			log.Printf("warp: туннели не обновлены: %v", err)
-		} else if n > 0 {
-			log.Printf("warp: обфускация применена к %d туннелям", n)
-		}
-	}
 	s.traffic = newTrafficHistory(s.live)
 	s.applier.OnChange = func(action, detail string) {
 		s.audit.Log("system", "-", action, detail)
@@ -322,6 +307,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/warp/findjunk", authed(s.handleWarpFJStart))
 	mux.Handle("POST /api/warp/findjunk/stop", authed(s.handleWarpFJStop))
 	mux.Handle("POST /api/warp/tunnel", authed(s.handleWarpTunnelCreate))
+	mux.Handle("POST /api/warp/tunnel/swap", authed(s.handleWarpTunnelSwap))
 	mux.Handle("GET /api/addons", authed(s.handleAddonsList))
 	mux.Handle("POST /api/addons/{id}/install", authed(s.handleAddonInstall))
 	mux.Handle("POST /api/addons/{id}/remove", authed(s.handleAddonRemove))

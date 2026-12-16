@@ -383,10 +383,11 @@ func (sc *Scanner) fjComplete() {
 	if pending == nil {
 		return
 	}
-	// Автоподбор выключен всегда — иначе зацикливание; зато результат
-	// подбора применяется как активная обфускация.
+	// Автоподбор выключен всегда — иначе зацикливание. Найденные
+	// параметры используются только для скана: активную обфускацию
+	// и туннели подбор не меняет (это делают явно: «Сохранить»,
+	// «Применить» и «Подменить»).
 	pending.params.Autopick = false
-	pending.params.applyObfs = true
 	fj := sc.FindJunkState()
 	if fj.Best >= 0 && fj.Best < len(fj.Attempts) {
 		best := fj.Attempts[fj.Best]

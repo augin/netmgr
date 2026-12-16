@@ -11,42 +11,6 @@ import (
 	"netmgr/internal/warp"
 )
 
-// syncWarpTunnels применяет активную обфускацию к туннелям WARP,
-// созданным панелью (распознаются по совпадению приватного ключа
-// с учётной записью): чип показывает именно то, что применяется.
-// Поднимающиеся туннели перенастраиваются на лету.
-func (s *Server) syncWarpTunnels(acct *warp.Account) (int, error) {
-	if acct == nil || acct.Obfs == nil {
-		return 0, nil
-	}
-	o := acct.Obfs
-	amn := &vpn.AmneziaParams{
-		Jc: o.Jc, Jmin: o.Jmin, Jmax: o.Jmax,
-		H1: 1, H2: 2, H3: 3, H4: 4,
-		I1: o.I1, I2: o.I2, I3: o.I3, I4: o.I4, I5: o.I5,
-	}
-	updated := 0
-	// Обфускация живёт только в конфигах AmneziaWG: туннели WireGuard
-	// (созданные, когда обфускации не было) перенастроить так нельзя.
-	tunnels, err := vpn.List(vpn.KindAWG)
-	if err != nil {
-		return 0, err
-	}
-	for i := range tunnels {
-		t := &tunnels[i]
-		if t.PrivateKey != acct.PrivateKey {
-			continue // не наш WARP-туннель
-		}
-		t.Amnezia = amn
-		if err := t.Save(vpn.KindAWG); err != nil {
-			return updated, err
-		}
-		updated++
-		s.applyLiveIfUp(vpn.KindAWG, t.ID)
-	}
-	return updated, nil
-}
-
 // warpTunnelName — «WARP <код>»: буквы, цифры и точки (для фолбэса
 // по адресу), верхний регистр.
 func warpTunnelName(code string) string {
@@ -150,5 +114,67 @@ func (s *Server) handleWarpTunnelCreate(w http.ResponseWriter, r *http.Request) 
 		fmt.Sprintf("%s: endpoint=%s обфускация=%v", id, ep, amn != nil))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tunnel": t, "kind": kind, "status": vpn.Status(kind, id),
+	})
+}
+
+// handleWarpTunnelSwap — подмена узла в существующем туннеле: endpoint
+// первого пира и активная обфускация учётной записи (junk + I1–I5,
+// заголовки штатные). Только здесь обфускация применяется к туннелю —
+// подбор и сохранение параметров туннели не меняют. Поднятый туннель
+// перенастраивается на лету.
+func (s *Server) handleWarpTunnelSwap(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Kind     string `json:"kind"`
+		ID       string `json:"id"`
+		Endpoint string `json:"endpoint"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Kind != vpn.KindAWG && req.Kind != vpn.KindWireGuard {
+		writeError(w, http.StatusBadRequest, "неизвестный вид туннеля")
+		return
+	}
+	ep := warp.NormalizeEndpoint(req.Endpoint)
+	if ep == "" {
+		writeError(w, http.StatusBadRequest, "некорректный endpoint")
+		return
+	}
+	acct, err := warp.Load()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	t, err := vpn.Read(req.Kind, req.ID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "туннель не найден")
+		return
+	}
+	if len(t.Peers) == 0 {
+		writeError(w, http.StatusBadRequest, "в туннеле нет пиров")
+		return
+	}
+	t.Peers[0].Endpoint = ep
+	// Активная обфускация учётной записи — только в AmneziaWG-туннели.
+	obfsApplied := false
+	if req.Kind == vpn.KindAWG && acct != nil && acct.Obfs != nil {
+		o := acct.Obfs
+		t.Amnezia = &vpn.AmneziaParams{
+			Jc: o.Jc, Jmin: o.Jmin, Jmax: o.Jmax,
+			H1: 1, H2: 2, H3: 3, H4: 4,
+			I1: o.I1, I2: o.I2, I3: o.I3, I4: o.I4, I5: o.I5,
+		}
+		obfsApplied = true
+	}
+	if err := t.Save(req.Kind); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.applyLiveIfUp(req.Kind, req.ID)
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "warp.tunnel.swap",
+		fmt.Sprintf("%s/%s: endpoint=%s обфускация=%v", req.Kind, req.ID, ep, obfsApplied))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tunnel": t, "kind": req.Kind, "status": vpn.Status(req.Kind, req.ID),
 	})
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"netmgr/internal/vpn"
 	"netmgr/internal/warp"
 )
 
@@ -186,20 +187,34 @@ func TestWarpTunnelAndConf(t *testing.T) {
 	if !strings.Contains(string(confBody), "Jc = 7") {
 		t.Errorf("конфиг не обновился:\n%s", confBody)
 	}
-	// Туннель WARP синхронизирован: применяется то, что показывает чип.
-	_, list2 := e.do("GET", "/api/vpn/awg", nil)
-	for _, it := range list2["tunnels"].([]any) {
-		tun := it.(map[string]any)["tunnel"].(map[string]any)
-		if tun["id"] != "warp0" || tun["private_key"] == "" {
-			continue
-		}
-		amn := tun["amnezia"].(map[string]any)
-		if amn["jc"].(float64) != 7 || amn["jmin"].(float64) != 50 {
-			t.Errorf("туннель не синхронизирован: %+v", amn)
-		}
-		if s, _ := amn["i1"].(string); s == "" {
-			t.Errorf("в туннель не попала сигнатура I1")
-		}
+	// Сохранение параметров само по себе туннель НЕ меняет: новая
+	// обфускация применяется к туннелю только по «Подменить».
+	tunFile, err := vpn.Read(vpn.KindAWG, "warp0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tunFile.Amnezia != nil && tunFile.Amnezia.Jc == 7 {
+		t.Errorf("сохранение obfs автоматически изменило туннель: %+v", tunFile.Amnezia)
+	}
+
+	// «Подменить»: endpoint + активная обфускация (jc 7, stun).
+	status, out = e.do("POST", "/api/warp/tunnel/swap", map[string]any{
+		"kind": "awg", "id": "warp0", "endpoint": "162.159.192.1:2408"})
+	if status != http.StatusOK {
+		t.Fatalf("подмена: %d %v", status, out)
+	}
+	tunFile, err = vpn.Read(vpn.KindAWG, "warp0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tunFile.Amnezia == nil || tunFile.Amnezia.Jc != 7 || tunFile.Amnezia.Jmin != 50 {
+		t.Errorf("подмена не применила активную обфускацию: %+v", tunFile.Amnezia)
+	}
+	if tunFile.Peers[0].Endpoint != "162.159.192.1:2408" {
+		t.Errorf("подмена не изменила endpoint: %s", tunFile.Peers[0].Endpoint)
+	}
+	if tunFile.Peers[0].PublicKey != "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=" {
+		t.Errorf("ключ пира изменён: %s", tunFile.Peers[0].PublicKey)
 	}
 
 	// Некорректная обфускация — отказ.
