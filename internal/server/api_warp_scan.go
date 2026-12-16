@@ -56,6 +56,13 @@ func (s *Server) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Endpoint string `json:"endpoint"`
 		Address  string `json:"address"` // IPv4 туннеля (скан и новые туннели)
+		Obfs     *struct {
+			Jc      int    `json:"jc"`
+			Jmin    int    `json:"jmin"`
+			Jmax    int    `json:"jmax"`
+			Profile string `json:"profile"`
+			Domain  string `json:"domain"`
+		} `json:"obfs"` // активная обфускация
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -89,8 +96,17 @@ func (s *Server) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request)
 		acct.AddressV4 = norm
 		detail = "address=" + norm
 	}
+	if o := req.Obfs; o != nil {
+		obfs, err := warp.MakeObfs(o.Profile, o.Domain, o.Jc, o.Jmin, o.Jmax)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		acct.Obfs = obfs
+		detail = fmt.Sprintf("obfs: Jc %d (%d–%d) %s", obfs.Jc, obfs.Jmin, obfs.Jmax, obfs.Profile)
+	}
 	if detail == "" {
-		writeError(w, http.StatusBadRequest, "укажите endpoint или address")
+		writeError(w, http.StatusBadRequest, "укажите endpoint, address или obfs")
 		return
 	}
 	if err := warp.Save(acct); err != nil {

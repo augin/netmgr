@@ -490,6 +490,37 @@ func DefaultObfs() *AccountObfs {
 	return obfsFrom(res, 4, 40, 70)
 }
 
+// MakeObfs собирает активные параметры обфускации: junk-пакеты
+// берутся как есть, сигнатура I1–I5 генерируется заново для профиля
+// и домена (случайные части допустимы — так же поступает ядро
+// при каждом рукопожатии).
+func MakeObfs(profile string, domain string, jc, jmin, jmax int) (*AccountObfs, error) {
+	switch {
+	case jc < 1 || jc > 255:
+		return nil, errors.New("Jc: 1–255")
+	case jmin < 1 || jmin > 1280 || jmax < 1 || jmax > 1280:
+		return nil, errors.New("Jmin/Jmax: 1–1280")
+	case jmax < jmin:
+		return nil, errors.New("Jmax не может быть меньше Jmin")
+	}
+	prof := strings.TrimSpace(profile)
+	if prof == "" {
+		prof = "quic_initial"
+	}
+	if strings.EqualFold(prof, "none") {
+		return &AccountObfs{Jc: jc, Jmin: jmin, Jmax: jmax}, nil
+	}
+	if signature.CanonicalProtocol(prof) == "" {
+		return nil, fmt.Errorf("неизвестный профиль сигнатуры: %s", prof)
+	}
+	res, err := signature.GenerateWithOptions(prof,
+		signature.GenerateOptions{Domain: strings.TrimSpace(domain)})
+	if err != nil {
+		return nil, err
+	}
+	return obfsFrom(res, jc, jmin, jmax), nil
+}
+
 // NormalizeAddress приводит IPv4-адрес туннеля к виду x.x.x.x/32
 // (префикс по умолчанию — /32, как у адресов Cloudflare).
 func NormalizeAddress(raw string) (string, error) {

@@ -156,6 +156,42 @@ func TestWarpTunnelAndConf(t *testing.T) {
 		t.Errorf("сигнатура I1 не попала в туннель: %v", amn)
 	}
 
+	// Список отдаёт версию конфига AWG (как vb в awg-manager).
+	_, list := e.do("GET", "/api/vpn/awg", nil)
+	items := list["tunnels"].([]any)
+	found := false
+	for _, it := range items {
+		m := it.(map[string]any)
+		if m["awg_version"] == "AWG 1.5" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("awg_version=AWG 1.5 не найден в списке")
+	}
+
+	// Активная обфускация меняется через PUT и попадает в конфиг.
+	status, out = e.do("PUT", "/api/warp/account", map[string]any{
+		"obfs": map[string]any{"jc": 7, "jmin": 50, "jmax": 150,
+			"profile": "stun", "domain": ""}})
+	if status != http.StatusOK {
+		t.Fatalf("PUT obfs: %d %v", status, out)
+	}
+	acct := out["account"].(map[string]any)
+	got := acct["obfs"].(map[string]any)
+	if got["jc"].(float64) != 7 || got["profile"] != "stun" {
+		t.Errorf("активная обфускация: %v", got)
+	}
+	_, confBody := e.raw("GET", "/api/warp/conf", nil, false)
+	if !strings.Contains(string(confBody), "Jc = 7") {
+		t.Errorf("конфиг не обновился:\n%s", confBody)
+	}
+	// Некорректная обфускация — отказ.
+	if status, _ := e.do("PUT", "/api/warp/account", map[string]any{
+		"obfs": map[string]any{"jc": 300, "jmin": 50, "jmax": 150}}); status != http.StatusBadRequest {
+		t.Errorf("Jc=300 принят: %d", status)
+	}
+
 	// Название — по коду дата-центра из trace.
 	status, out = e.do("POST", "/api/warp/tunnel",
 		map[string]any{"endpoint": "162.159.195.1:2408", "loc": "ARN"})

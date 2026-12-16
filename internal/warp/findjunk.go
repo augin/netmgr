@@ -383,15 +383,18 @@ func (sc *Scanner) fjComplete() {
 	if pending == nil {
 		return
 	}
+	// Автоподбор выключен всегда — иначе зацикливание.
+	pending.params.Autopick = false
 	fj := sc.FindJunkState()
 	if fj.Best >= 0 && fj.Best < len(fj.Attempts) {
 		best := fj.Attempts[fj.Best]
-		pending.params.Autopick = false
 		pending.params.Profile = best.Profile
 		pending.params.Domain = best.Domain
 		pending.params.Jc = best.Jc
 		pending.params.Jmin = best.Jmin
 		pending.params.Jmax = best.Jmax
 	}
-	_ = sc.Start(pending.acct, pending.params)
+	if err := sc.Start(pending.acct, pending.params); err != nil {
+		sc.fjSetErr(fmt.Errorf("скан после подбора не запустился: %w", err))
+	}
 }

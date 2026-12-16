@@ -1043,3 +1043,12 @@ th.sortable:hover { color: var(--accent); }
   font-family: var(--mono); font-size: 13px; padding: 3px 2px;
 }
 .chip-editor .chip-input::placeholder { color: var(--text-dim); opacity: 0.7; }
+
+/* ---------- бейдж версии конфига AWG (как vb tone-accent) ---------- */
+.vb {
+  display: inline-block; font-size: 11px; font-weight: 700;
+  letter-spacing: 0.3px; padding: 2px 7px; border-radius: 6px;
+  vertical-align: middle;
+}
+.vb.tone-accent { background: var(--accent-soft); color: var(--accent); }
+.vb.tone-dim { background: var(--bg-muted); color: var(--text-dim); }

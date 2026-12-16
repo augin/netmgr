@@ -4661,7 +4661,9 @@ function openWarpRegisterDialog() {
 
 // Параметры обфускации: содержимое вкладки «Параметры».
 function obfsParamsHTML() {
-  const o = warpScanOpts;
+  // Предзаполняем АКТИВНОЙ обфускацией — её видят чип, .conf и туннели.
+  const act = (state.warpAccount && state.warpAccount.obfs) || null;
+  const o = act || warpScanOpts;
   return `<div class="form-grid">
     ${sel("wobs-prof", "Профиль сигнатуры", o.profile, WARP_PROFILES)}
     ${fld("wobs-dom", "Домен (пусто — авто)", o.domain, { help: "Домен, вшитый в пакеты I1–I5" })}
@@ -4750,8 +4752,8 @@ function bindFjRows() {
   });
 }
 
-// Применить набор параметров из попытки к следующему скану.
-function applyFjAttempt(i) {
+// Применить набор параметров из попытки — сразу активный.
+async function applyFjAttempt(i) {
   const fj = state.warpFj;
   const a = fj && fj.attempts && fj.attempts[i];
   if (!a) return;
@@ -4761,7 +4763,18 @@ function applyFjAttempt(i) {
   warpScanOpts.jc = a.jc;
   warpScanOpts.jmin = a.jmin;
   warpScanOpts.jmax = a.jmax;
-  toast(`Набор #${a.n} применён — будет отправлен при следующем скане`);
+  try {
+    // Сохраняем на сервер: активной становится для чипа, .conf
+    // и туннелей (сервер дописывает сигнатуру I1–I5).
+    await api("/api/warp/account", { method: "PUT", body: {
+      obfs: { jc: a.jc, jmin: a.jmin, jmax: a.jmax,
+        profile: a.profile, domain: a.domain || "" },
+    } });
+  } catch (err) {
+    toast(err.message, "err");
+    return;
+  }
+  toast(`Набор #${a.n} применён — активен для .conf и туннелей`);
   refreshObfsDialog();
   render();
 }
@@ -4820,7 +4833,7 @@ function openWarpObfsDialog(tab) {
     buttons.push({
       label: "Сохранить",
       primary: true,
-      onClick: (root) => {
+      onClick: async (root) => {
         const get = (id) => parseInt($(`#${id}`, root).value, 10);
         const jc = get("wobs-jc"), jmin = get("wobs-jmin"), jmax = get("wobs-jmax");
         if (!(jc >= 1 && jc <= 255)) { toast("Jc: 1–255", "err"); return; }
@@ -4828,13 +4841,25 @@ function openWarpObfsDialog(tab) {
           toast("Jmin/Jmax: 1–1280", "err"); return;
         }
         if (jmax < jmin) { toast("Jmax не может быть меньше Jmin", "err"); return; }
-        warpScanOpts.profile = $("#wobs-prof", root).value;
-        warpScanOpts.domain = $("#wobs-dom", root).value.trim();
+        const profile = $("#wobs-prof", root).value;
+        const domain = $("#wobs-dom", root).value.trim();
+        try {
+          // Сохраняем сразу: активная обфускация обновляется для чипа,
+          // .conf клиентов и создаваемых туннелей.
+          await api("/api/warp/account", { method: "PUT", body: {
+            obfs: { jc, jmin, jmax, profile, domain },
+          } });
+        } catch (err) {
+          toast(err.message, "err");
+          return;
+        }
+        warpScanOpts.profile = profile;
+        warpScanOpts.domain = domain;
         warpScanOpts.jc = jc;
         warpScanOpts.jmin = jmin;
         warpScanOpts.jmax = jmax;
         closeModal();
-        toast("Обфускация сохранена — применится при следующем скане");
+        toast("Обфускация сохранена — действует для .conf и туннелей");
         render();
       },
     });
@@ -4978,18 +5003,23 @@ async function renderWarpVPN() {
     return;
   }
   const a = data.account;
+  state.warpAccount = a;
   const st = (scanData && scanData.scan) || { hits: [] };
   const o = warpScanOpts;
   loadWarpIfaces();
 
   // Верхняя панель: учётная запись, обфускация, маршрут сканера —
-  // три чипа, как в awg-manager.
-  const obfsChipText = o.protocol === "wg"
-    ? '<span class="muted">WireGuard</span><strong>без обфускации</strong>'
-    : `<span class="muted">AWG:</span><strong class="mono">${esc(o.profile)}</strong>` +
-      (o.domain || (st.awg && st.awg.domain)
-        ? `<span class="muted mono">· ${esc(o.domain || st.awg.domain)}</span>` : "") +
-      `<span class="muted mono">· Jc ${o.jc} · ${o.jmin}–${o.jmax}</span>`;
+  // три чипа, как в awg-manager. Чип показывает АКТИВНУЮ обфускацию
+  // (сохранённую на сервере — её получают .conf и туннели).
+  const act = (a && a.obfs) || null;
+  const obfsChipText = act
+    ? `<span class="muted">AWG:</span><strong class="mono">${esc(act.profile || "без сигнатуры")}</strong>` +
+      (act.domain ? `<span class="muted mono">· ${esc(act.domain)}</span>` : "") +
+      `<span class="muted mono">· Jc ${act.jc} · ${act.jmin}–${act.jmax}</span>`
+    : o.protocol === "wg"
+      ? '<span class="muted">WireGuard</span><strong>без обфускации</strong>'
+      : `<span class="muted">AWG:</span><strong class="mono">${esc(o.profile)}</strong>` +
+        `<span class="muted mono">· Jc ${o.jc} · ${o.jmin}–${o.jmax}</span>`;
   const topbar = `
     <div class="warp-topbar">
       <button class="warp-chip" id="warp-chip-acct" type="button" title="Учётная запись WARP">
@@ -5345,6 +5375,7 @@ async function renderVPN() {
                 </td>
                 <td>
                   <strong>${esc(t.name || t.id)}</strong>
+                  ${kind === "awg" ? ` <span class="vb ${(it.awg_version || "wg") !== "wg" ? "tone-accent" : "tone-dim"}">${esc(it.awg_version || "wg")}</span>` : ""}
                   ${isFullTunnel(t) ? ' <span class="badge badge-warn">полный туннель</span>' : ""}
                   ${t.table === "off" ? ' <span class="badge badge-accent">Table=off</span>' : ""}
                   ${st.up ? ' <span class="badge badge-up"><span class="dot"></span>поднят</span>' : ""}

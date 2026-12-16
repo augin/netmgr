@@ -13,16 +13,17 @@ import (
 // warpAccountView — публичное представление учётной записи WARP:
 // приватный ключ и токен не покидают сервер (кроме скачивания .conf).
 type warpAccountView struct {
-	ID            string    `json:"id"` // Device ID (UUID регистрации)
-	AddressV4     string    `json:"address_v4"`
-	AddressV6     string    `json:"address_v6,omitempty"`
-	PublicKey     string    `json:"public_key"`
-	PeerPublicKey string    `json:"peer_public_key"`
-	AccountType   string    `json:"account_type,omitempty"`
-	WarpPlus      bool      `json:"warp_plus"`
-	Imported      bool      `json:"imported"`
-	Endpoint      string    `json:"endpoint"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string            `json:"id"` // Device ID (UUID регистрации)
+	AddressV4     string            `json:"address_v4"`
+	AddressV6     string            `json:"address_v6,omitempty"`
+	PublicKey     string            `json:"public_key"`
+	PeerPublicKey string            `json:"peer_public_key"`
+	AccountType   string            `json:"account_type,omitempty"`
+	WarpPlus      bool              `json:"warp_plus"`
+	Imported      bool              `json:"imported"`
+	Endpoint      string            `json:"endpoint"`
+	Obfs          *warp.AccountObfs `json:"obfs,omitempty"` // активная обфускация
+	CreatedAt     time.Time         `json:"created_at"`
 }
 
 func warpView(a *warp.Account) warpAccountView {
@@ -36,6 +37,7 @@ func warpView(a *warp.Account) warpAccountView {
 		WarpPlus:      a.WarpPlus,
 		Imported:      a.Imported,
 		Endpoint:      a.Endpoint,
+		Obfs:          a.Obfs,
 		CreatedAt:     a.CreatedAt,
 	}
 }

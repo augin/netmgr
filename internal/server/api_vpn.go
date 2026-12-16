@@ -72,9 +72,10 @@ func (s *Server) handleVPNList(w http.ResponseWriter, r *http.Request) {
 	items := make([]map[string]any, 0, len(tunnels))
 	for i := range tunnels {
 		items = append(items, map[string]any{
-			"tunnel": tunnels[i],
-			"status": vpn.Status(kind, tunnels[i].ID),
-			"boot":   vpn.EnabledAtBoot(kind, tunnels[i].ID),
+			"tunnel":      tunnels[i],
+			"status":      vpn.Status(kind, tunnels[i].ID),
+			"boot":        vpn.EnabledAtBoot(kind, tunnels[i].ID),
+			"awg_version": tunnels[i].AWGVersion(),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

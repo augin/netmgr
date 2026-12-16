@@ -261,13 +261,37 @@ func parseInterfaceField(t *Tunnel, key, value string) {
 	case "s2":
 		t.ensureAmnezia().S2, _ = strconv.Atoi(value)
 	case "h1":
-		t.ensureAmnezia().H1 = parseUint32(value)
+		// Диапазон «min-max» (AWG 2.0) сохраняем в Extra — в числа
+		// он не превращается.
+		if strings.Contains(value, "-") {
+			t.Extra = append(t.Extra, KV{Key: "h1", Value: value})
+		} else {
+			t.ensureAmnezia().H1 = parseUint32(value)
+		}
 	case "h2":
-		t.ensureAmnezia().H2 = parseUint32(value)
+		// Диапазон «min-max» (AWG 2.0) сохраняем в Extra — в числа
+		// он не превращается.
+		if strings.Contains(value, "-") {
+			t.Extra = append(t.Extra, KV{Key: "h2", Value: value})
+		} else {
+			t.ensureAmnezia().H2 = parseUint32(value)
+		}
 	case "h3":
-		t.ensureAmnezia().H3 = parseUint32(value)
+		// Диапазон «min-max» (AWG 2.0) сохраняем в Extra — в числа
+		// он не превращается.
+		if strings.Contains(value, "-") {
+			t.Extra = append(t.Extra, KV{Key: "h3", Value: value})
+		} else {
+			t.ensureAmnezia().H3 = parseUint32(value)
+		}
 	case "h4":
-		t.ensureAmnezia().H4 = parseUint32(value)
+		// Диапазон «min-max» (AWG 2.0) сохраняем в Extra — в числа
+		// он не превращается.
+		if strings.Contains(value, "-") {
+			t.Extra = append(t.Extra, KV{Key: "h4", Value: value})
+		} else {
+			t.ensureAmnezia().H4 = parseUint32(value)
+		}
 	case "i1":
 		t.ensureAmnezia().I1 = value
 	case "i2":
