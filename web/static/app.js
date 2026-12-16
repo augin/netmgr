@@ -4718,7 +4718,7 @@ function fjPanelHTML() {
         </select></label>
     </div>
     ${fj.error ? `<p class="small err">${esc(fj.error)}</p>` : ""}
-    <div id="fj-attempts" class="mt-14">${fjAttemptsHTML()}</div>
+    <div id="fj-list" class="mt-14">${fjAttemptsHTML()}</div>
     <div id="fj-foot" class="mt-10">${fjFootHTML()}</div>
     <p class="small muted mt-10">Нажмите строку попытки, чтобы применить этот набор вместо лучшего.</p>`;
 }
@@ -4750,7 +4750,8 @@ function applyFjAttempt(i) {
 
 // Обновление открытого диалога обфускации (вкладка find-junk).
 function refreshObfsDialog() {
-  const box = document.getElementById("fj-attempts");
+  // Внимание: id "fj-attempts" — у поля «Попыток», список живёт в fj-list.
+  const box = document.getElementById("fj-list");
   if (!box) return;
   box.innerHTML = fjAttemptsHTML();
   const foot = document.getElementById("fj-foot");
