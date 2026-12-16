@@ -4476,12 +4476,10 @@ function flagOf(code) {
     ...code.toUpperCase().split("").map((c) => A + c.charCodeAt(0) - 65));
 }
 
-// Список кодов в виде чипов (дата-центры, страны).
-function warpChips(field, list, label) {
-  if (!list.length) return "";
-  return `<span class="small muted">${esc(label)}:</span> ` +
-    list.map((c) => `<span class="chip mono">${esc(c)}` +
-      `<button class="chip-x" data-warp-chip="${field}:${esc(c)}" type="button" aria-label="Убрать">✕</button></span>`).join(" ");
+// Чипы кодов внутри поля ввода (дата-центры, страны).
+function warpChips(field, list) {
+  return list.map((c) => `<span class="chip mono">${esc(c)}` +
+    `<button class="chip-x" data-warp-chip="${field}:${esc(c)}" type="button" aria-label="Убрать">✕</button></span>`).join("");
 }
 
 // Профили сигнатур I1–I5 (как в awg-manager).
@@ -5094,10 +5092,27 @@ async function renderWarpVPN() {
         </div>
       </div>
       <div class="row mt-14">
-        <label class="small muted">Исключить дата-центры
-          <input id="warp-excl" type="text" class="peer-search" placeholder="DME, LED… Enter"></label>
-        <label class="small muted">Страны выхода
-          <input id="warp-ctry" type="text" class="peer-search" placeholder="RU, DE… Enter"></label>
+        <div class="chip-editor">
+          <div class="ws-label-row">
+            <span class="ws-label">Исключить дата-центры</span>
+            <span class="quick">
+              <button class="chip-add" data-warp-quick="exclColos:KJA" type="button">+KJA</button>
+              <button class="chip-add" data-warp-quick="exclColos:OVB" type="button">+OVB</button>
+              <button class="chip-add" data-warp-quick="exclColos:SVX" type="button">+SVX</button>
+            </span>
+          </div>
+          <div class="chips">
+            ${warpChips("exclColos", o.exclColos)}<input id="warp-excl" class="chip-input"
+              type="text" placeholder="код IATA…" aria-label="Исключённые дата-центры: добавить код">
+          </div>
+        </div>
+        <div class="chip-editor">
+          <div class="ws-label-row"><span class="ws-label">Страны выхода (ISO)</span></div>
+          <div class="chips">
+            ${warpChips("countries", o.countries)}<input id="warp-ctry" class="chip-input"
+              type="text" placeholder="RU, DE…" aria-label="Страны выхода: добавить код">
+          </div>
+        </div>
         <label class="small muted">Макс. пинг, мс
           <input id="warp-maxrtt" type="number" min="0" max="10000" class="peer-search input-sm"
             value="${o.maxRtt}" title="0 — без ограничения"></label>
@@ -5106,9 +5121,6 @@ async function renderWarpVPN() {
         <label class="check"><input type="checkbox" id="warp-autopick" ${o.autopick ? "checked" : ""}>
           Автоподбор обфускации</label>
       </div>
-      ${(o.exclColos.length || o.countries.length)
-        ? `<div class="row mt-10">${warpChips("exclColos", o.exclColos, "дата-центры")} ${warpChips("countries", o.countries, "страны")}</div>`
-        : ""}
       ${st.running
         ? `<p class="muted">Проверено ${st.done} из ${st.total} · Найдено: <strong>${(st.hits || []).length}</strong>…</p>`
         : (st.done ? `<p class="muted">Проверено ${st.done} из ${st.total} · Найдено: <strong>${(st.hits || []).length}</strong></p>` : "")}
@@ -5198,13 +5210,26 @@ async function renderWarpVPN() {
   };
   addChip("warp-excl", "exclColos");
   addChip("warp-ctry", "countries");
+  const chipToggle = (field, code) => {
+    if (warpScanOpts[field].includes(code)) {
+      warpScanOpts[field] = warpScanOpts[field].filter((c) => c !== code);
+    } else {
+      warpScanOpts[field].push(code);
+    }
+    render();
+  };
   $$("[data-warp-chip]").forEach((b) => {
     b.addEventListener("click", () => {
       const i = b.getAttribute("data-warp-chip").indexOf(":");
-      const field = b.getAttribute("data-warp-chip").slice(0, i);
-      const code = b.getAttribute("data-warp-chip").slice(i + 1);
-      warpScanOpts[field] = warpScanOpts[field].filter((c) => c !== code);
-      render();
+      chipToggle(b.getAttribute("data-warp-chip").slice(0, i),
+        b.getAttribute("data-warp-chip").slice(i + 1));
+    });
+  });
+  $$("[data-warp-quick]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const i = b.getAttribute("data-warp-quick").indexOf(":");
+      chipToggle(b.getAttribute("data-warp-quick").slice(0, i),
+        b.getAttribute("data-warp-quick").slice(i + 1));
     });
   });
   const tgEl = document.getElementById("warp-tg");
