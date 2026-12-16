@@ -170,3 +170,35 @@ func TestInsertSortedHit(t *testing.T) {
 		}
 	}
 }
+
+// TestScanKeepsSavedObfs — обычный скан не меняет сохранённую
+// обфускацию: её меняют только явные действия (автоподбор, диалог).
+func TestScanKeepsSavedObfs(t *testing.T) {
+	fw := newFakeWARP(t, false)
+	pc := fw.listen(t)
+	port := fw.port(pc)
+	_, clientKey := keypair(t)
+	acct := &Account{
+		PrivateKey:    base64.StdEncoding.EncodeToString(clientKey.Bytes()),
+		PeerPublicKey: base64.StdEncoding.EncodeToString(fw.priv.PublicKey().Bytes()),
+		AddressV4:     "172.16.0.2/32",
+		Obfs:          &AccountObfs{Jc: 9, Jmin: 11, Jmax: 22, Profile: "sip"},
+	}
+	sc := NewScanner()
+	if err := sc.Start(acct, ScanParams{
+		Prefixes: []string{"127.0.0.1/32"}, Ports: []int{port},
+		MaxCandidates: 1, Concurrency: 1, TimeoutMs: 3000, PPS: 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for sc.State().Running {
+		if time.Now().After(deadline) {
+			t.Fatal("скан не завершился")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if acct.Obfs == nil || acct.Obfs.Jc != 9 || acct.Obfs.Profile != "sip" {
+		t.Errorf("сохранённая обфускация затёрта сканом: %+v", acct.Obfs)
+	}
+}

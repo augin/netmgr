@@ -66,6 +66,11 @@ type ScanParams struct {
 	AllowedCountries []string `json:"allowed_countries,omitempty"`
 	ProbeTG          bool     `json:"probe_tg,omitempty"` // Telegram внутри туннеля
 	Autopick         bool     `json:"autopick,omitempty"` // подбор обфускации перед сканом
+	// applyObfs — сохранить обфускацию скана как активную. Обычный
+	// скан НЕ меняет сохранённые параметры (иначе авто-подобранный
+	// домен затирает то, что применил пользователь); применяют
+	// только явные действия: автоподбор, диалог, кнопка «Применено».
+	applyObfs bool
 }
 
 func (p ScanParams) withDefaults() ScanParams {
@@ -539,10 +544,12 @@ func (sc *Scanner) Start(acct *Account, params ScanParams) error {
 			awgInfo.Profile = prof
 			awgInfo.Domain = res.Domain
 			// Обфускация скана становится активной для конфигов
-			// клиентов; сохранение — хуком OnObfs.
-			acct.Obfs = obfsFrom(res, p.Jc, p.Jmin, p.Jmax)
-			if sc.OnObfs != nil {
-				sc.OnObfs(acct)
+			// клиентов только по явному решению (см. applyObfs).
+			if p.applyObfs {
+				acct.Obfs = obfsFrom(res, p.Jc, p.Jmin, p.Jmax)
+				if sc.OnObfs != nil {
+					sc.OnObfs(acct)
+				}
 			}
 		}
 	}
