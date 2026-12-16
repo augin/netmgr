@@ -1,6 +1,6 @@
 #!/usr/bin/make -f
 
-# Сборка без сети: модулей Go у проекта нет.
+# Сборка без сети: зависимости Go вендорены в vendor/.
 export GOTOOLCHAIN = local
 export GOFLAGS = -trimpath
 export GOCACHE = $(CURDIR)/.gocache

@@ -13,9 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -383,6 +385,24 @@ func (a *Account) Conf() string {
 	fmt.Fprintf(&b, "Endpoint = %s\n", endpoint)
 	b.WriteString("PersistentKeepalive = 25\n")
 	return b.String()
+}
+
+// NormalizeEndpoint проверяет «адрес:порт» и возвращает каноническую
+// форму; пустая строка — некорректный ввод.
+func NormalizeEndpoint(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, " \t\n\r") {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || strings.TrimSpace(host) == "" {
+		return ""
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return ""
+	}
+	return net.JoinHostPort(strings.TrimSpace(host), port)
 }
 
 // Load читает учётную запись из файла; (nil, nil) — записи нет.

@@ -28,6 +28,7 @@ import (
 	"netmgr/internal/netif"
 	"netmgr/internal/sysctlx"
 	"netmgr/internal/tlscert"
+	"netmgr/internal/warp"
 )
 
 // Server — HTTP-служба панели управления.
@@ -48,6 +49,8 @@ type Server struct {
 	challenges   map[string]string
 	resolver     *dnsresolve.Resolver
 	fircClient   *firc.Client
+	// warpScanner — сканер эндпоинтов WARP (вкладка WARP).
+	warpScanner *warp.Scanner
 	// monitorSnapshot — снимок потоков conntrack для мониторинга групп;
 	// в тестах подменяется.
 	monitorSnapshot func() ([]conntrack.Flow, error)
@@ -94,6 +97,7 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 		resolver:        dnsresolve.New(log.Printf),
 		fircClient:      firc.New(firc.DefaultSocket),
 		monitorSnapshot: conntrack.Snapshot,
+		warpScanner:     warp.NewScanner(),
 		fircResolve:     fircResolveDefault,
 		audit:           logger,
 		state:           state,
@@ -293,6 +297,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/warp/account", authed(s.handleWarpAccountPost))
 	mux.Handle("DELETE /api/warp/account", authed(s.handleWarpAccountDelete))
 	mux.Handle("GET /api/warp/conf", authed(s.handleWarpConf))
+	mux.Handle("PUT /api/warp/account", authed(s.handleWarpAccountUpdate))
+	mux.Handle("GET /api/warp/scan", authed(s.handleWarpScanGet))
+	mux.Handle("POST /api/warp/scan", authed(s.handleWarpScanStart))
+	mux.Handle("POST /api/warp/scan/stop", authed(s.handleWarpScanStop))
 	mux.Handle("GET /api/addons", authed(s.handleAddonsList))
 	mux.Handle("POST /api/addons/{id}/install", authed(s.handleAddonInstall))
 	mux.Handle("POST /api/addons/{id}/remove", authed(s.handleAddonRemove))
