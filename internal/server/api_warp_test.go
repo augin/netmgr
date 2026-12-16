@@ -156,6 +156,16 @@ func TestWarpTunnelAndConf(t *testing.T) {
 		t.Errorf("сигнатура I1 не попала в туннель: %v", amn)
 	}
 
+	// Название — по коду дата-центра из trace.
+	status, out = e.do("POST", "/api/warp/tunnel",
+		map[string]any{"endpoint": "162.159.195.1:2408", "loc": "ARN"})
+	if status != http.StatusOK {
+		t.Fatalf("второй туннель: %d %v", status, out)
+	}
+	if name := out["tunnel"].(map[string]any)["name"]; name != "WARP ARN" {
+		t.Errorf("название: %v, ожидалось WARP ARN", name)
+	}
+
 	// Конфиг клиента: обфускация и свой endpoint.
 	_, body := e.raw("GET", "/api/warp/conf?endpoint=1.2.3.4:500", nil, false)
 	conf := string(body)

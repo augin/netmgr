@@ -4,11 +4,27 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 
 	"netmgr/internal/auth"
 	"netmgr/internal/vpn"
 	"netmgr/internal/warp"
 )
+
+// warpTunnelName — «WARP <код>»: буквы, цифры и точки (для фолбэса
+// по адресу), верхний регистр.
+func warpTunnelName(code string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(strings.TrimSpace(code)) {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r >= 'А' && r <= 'Я' || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "WARP " + b.String()
+}
 
 // handleWarpTunnelCreate — создаёт туннель WARP из попадания сканера:
 // ключи учётной записи, endpoint узла, MTU 1280. Обфускация — активная
@@ -17,6 +33,7 @@ import (
 func (s *Server) handleWarpTunnelCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Endpoint string `json:"endpoint"`
+		Loc      string `json:"loc"` // код дата-центра узла (DME, ARN…)
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -66,10 +83,16 @@ func (s *Server) handleWarpTunnelCreate(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "некорректный endpoint")
 		return
 	}
+	// Название — по коду дата-центра из trace (WARP FRA, WARP ARN);
+	// без него — по стране, затем по адресу.
+	name := warpTunnelName(req.Loc)
+	if name == "" {
+		name = warpTunnelName(host)
+	}
 
 	t := &vpn.Tunnel{
 		ID:      id,
-		Name:    "WARP " + host,
+		Name:    name,
 		Address: acct.AddressV4,
 		// Table = off: при AllowedIPs 0.0.0.0/0 wg-quick иначе
 		// перехватил бы маршрут по умолчанию самого роутера.

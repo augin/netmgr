@@ -4462,8 +4462,9 @@ let warpScanTimer = null;
 const warpScanOpts = {
   protocol: "awg", profile: "quic_initial", domain: "",
   jc: 4, jmin: 40, jmax: 70, limit: 10, iface: "",
-  // Фильтры скана (evaluate в awg-manager).
-  maxRtt: 0, exclColos: [], countries: [],
+  // Фильтры скана (evaluate в awg-manager): дата-центры РФ
+  // по умолчанию исключены — как в awg-manager.
+  maxRtt: 0, exclColos: ["DME", "LED"], countries: [],
   probeTG: false, autopick: false,
 };
 
@@ -5063,7 +5064,8 @@ async function renderWarpVPN() {
             <td class="mono" title="Рукопожатие: ${h.rtt_ms} мс">${h.ping_ms != null ? h.ping_ms + " мс" : h.rtt_ms + " мс"}</td>
             <td class="row">
               <a class="btn btn-sm" href="/api/warp/conf?endpoint=${encodeURIComponent(h.endpoint)}" download>.conf</a>
-              <button class="btn btn-sm" data-warp-create="${esc(h.endpoint)}" type="button">Создать</button>
+              <button class="btn btn-sm" data-warp-create="${esc(h.endpoint)}"
+                data-warp-loc="${esc(h.colo || h.loc || "")}" type="button">Создать</button>
               <button class="btn btn-sm" data-warp-replace="${esc(h.endpoint)}" type="button">Подменить</button>
               ${useBtn(h.endpoint)}
             </td>
@@ -5224,7 +5226,11 @@ async function renderWarpVPN() {
     b.addEventListener("click", async () => {
       try {
         const res = await api("/api/warp/tunnel", {
-          method: "POST", body: { endpoint: b.getAttribute("data-warp-create") },
+          method: "POST",
+          body: {
+            endpoint: b.getAttribute("data-warp-create"),
+            loc: b.getAttribute("data-warp-loc") || "",
+          },
         });
         toast(`Туннель ${res.tunnel.id} создан — запустите его на странице VPN`);
       } catch (err) {
