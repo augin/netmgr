@@ -1002,3 +1002,18 @@ th.sortable:hover { color: var(--accent); }
 .warp-chip svg { width: 14px; height: 14px; color: var(--accent); flex: none; }
 .warp-chip strong { font-weight: 650; }
 .warp-chip .mono { font-size: 12.5px; }
+
+/* ---------- подбор обфускации (find-junk) ---------- */
+.input-sm { width: 74px; }
+.fj-rows { display: flex; flex-direction: column; gap: 6px; }
+.fj-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  width: 100%; text-align: left; padding: 8px 12px;
+  border: 1px solid var(--border); border-radius: 9px;
+  background: var(--card); color: var(--text);
+  font-size: 13px; cursor: pointer; font-family: inherit;
+}
+.fj-row:hover { border-color: var(--accent); background: var(--accent-soft); }
+.fj-row.best { border-color: var(--ok); }
+.fj-row.selected { background: var(--ok-soft); border-color: var(--ok); }
+.fj-row .badge { margin-left: auto; }

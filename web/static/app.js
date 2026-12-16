@@ -4524,40 +4524,279 @@ function loadWarpIfaces() {
   }).catch(() => { /* список доподтянется при открытии диалога */ });
 }
 
-// Диалог учётной записи (чип «WARP Free · адрес»).
-function openWarpAccountDialog(a) {
-  const body = a ? el(`<div>
-      <div class="kv">
-        <div class="kv-row"><span class="k">Адрес клиента</span><span class="v mono">${esc(a.address_v4 || "—")}${a.address_v6 ? ", " + esc(a.address_v6) : ""}</span></div>
-        <div class="kv-row"><span class="k">Тариф</span><span class="v">${a.warp_plus ? "WARP+" : "Бесплатный"}</span></div>
-        <div class="kv-row"><span class="k">Endpoint</span><span class="v mono">${esc(a.endpoint || "engage.cloudflareclient.com:2408")}</span></div>
-        <div class="kv-row"><span class="k">Создана</span><span class="v">${new Date(a.created_at).toLocaleString("ru-RU")}</span></div>
-      </div></div>`)
-    : el('<div class="alert alert-warn">Учётная запись не зарегистрирована.</div>');
-  const btns = a ? [
-    { label: "Скачать .conf", primary: true, onClick: () => { closeModal(); warpDownloadConf(); } },
-    { label: "Перерегистрировать", onClick: () => { closeModal(); warpReregister(); } },
-    { label: "Удалить", danger: true, onClick: () => { closeModal(); warpDeleteAccount(); } },
-  ] : [
-    { label: "Зарегистрировать", primary: true, onClick: () => { closeModal(); warpRegisterAccount(); } },
-    { label: "Импорт…", onClick: () => { closeModal(); openWarpImport(); } },
-  ];
-  openModal("Учётная запись WARP", body, btns);
+// Короткий Device ID: 963e92e3…a970.
+function shortId(id) {
+  if (!id) return "—";
+  return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
 }
 
-// Диалог параметров обфускации (чип «AWG: …»).
-function openWarpObfsDialog() {
+// Диалог учётной записи (чип «WARP Free · адрес») — по образцу
+// awg-manager: сведения, IPv4 туннеля, лицензия WARP+, действия.
+function openWarpAccountDialog(a) {
+  const body = a ? el(`<div>
+      <div class="row mb-12">
+        <span class="badge ${a.warp_plus ? "badge-up" : "badge-accent"}">${a.warp_plus ? "WARP+" : "free"}</span>
+        <span class="mono muted">${esc((a.address_v4 || "").split("/")[0])}</span>
+      </div>
+      <div class="kv">
+        <div class="kv-row"><span class="k">Device ID</span><span class="v mono" title="${esc(a.id)}">${esc(shortId(a.id))}</span></div>
+        <div class="kv-row"><span class="k">Создана</span><span class="v">${new Date(a.created_at).toLocaleString("ru-RU")}</span></div>
+        <div class="kv-row"><span class="k">Ключи</span><span class="v">файл 0600, не в ответах API</span></div>
+        <div class="kv-row"><span class="k">Endpoint</span><span class="v mono">${esc(a.endpoint || "engage.cloudflareclient.com:2408")}</span></div>
+      </div>
+      <form id="warp-addr-form" class="mt-14">
+        <div class="row">
+          <div class="grow">${fld("warp-addr", "IPv4 туннеля", (a.address_v4 || "").split("/")[0],
+            { help: "Используется сканером и подставляется при создании туннелей" })}</div>
+          <button class="btn btn-primary btn-sm" type="submit">Сохранить</button>
+        </div>
+      </form>
+      <form id="warp-lic-form" class="mt-14">
+        <div class="row">
+          <div class="grow">${fld("warp-lic", "Лицензионный ключ WARP+", "",
+            { type: "password", help: "xxxxxxxx-xxxxxxxx-xxxxxxxx" })}</div>
+          <button class="btn btn-primary btn-sm" type="submit" ${a.warp_plus ? "disabled" : ""}>Привязать</button>
+        </div>
+      </form>
+    </div>`)
+    : el('<div class="alert alert-warn">Учётная запись не зарегистрирована.</div>');
+
+  const btns = a ? [
+    { label: "Импорт…", onClick: () => { closeModal(); openWarpImport(); } },
+    { label: "Перевыпустить", onClick: () => { closeModal(); warpRotate(); } },
+    { label: "Удалить", danger: true, onClick: () => { closeModal(); warpDeleteAccount(); } },
+  ] : [
+    { label: "Регистрация…", primary: true, onClick: () => { closeModal(); openWarpRegisterDialog(); } },
+    { label: "Импорт…", onClick: () => { closeModal(); openWarpImport(); } },
+  ];
+  openModal("Учётная запись Cloudflare WARP", body, btns);
+
+  if (a) {
+    $("#warp-addr-form", body).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const addr = $("#warp-addr", body).value.trim();
+      if (!addr) { toast("Укажите IPv4-адрес", "err"); return; }
+      try {
+        await api("/api/warp/account", { method: "PUT", body: { address: addr } });
+        toast("Адрес туннеля сохранён");
+        closeModal();
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#warp-lic-form", body).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const lic = $("#warp-lic", body).value.trim();
+      if (!lic) { toast("Введите ключ лицензии", "err"); return; }
+      try {
+        await api("/api/warp/account/license", { method: "POST", body: { license: lic } });
+        toast("Ключ WARP+ привязан");
+        closeModal();
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  }
+}
+
+// Перевыпуск ключа: клиентам понадобится новый .conf.
+function warpRotate() {
+  confirmDialog("Перевыпуск ключа WARP",
+    "Приватный ключ учётной записи будет заменён — существующие клиенты перестанут работать до выдачи нового .conf. Продолжить?",
+    async () => {
+      try {
+        await api("/api/warp/account/rotate", { method: "POST", body: {} });
+        toast("Ключ перевыпущен — перекачайте .conf клиентам");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+}
+
+// Регистрация с необязательным HTTP-прокси (для сетей, где API
+// Cloudflare недоступен напрямую).
+function openWarpRegisterDialog() {
+  const body = el(`<div>${fld("wreg-proxy", "HTTP-прокси (необязательно)", "",
+    { help: "Если API Cloudflare недоступен напрямую: http://хост:порт" })}</div>`);
+  openModal("Регистрация WARP", body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Зарегистрировать",
+      primary: true,
+      onClick: async () => {
+        const proxy = $("#wreg-proxy", body).value.trim();
+        try {
+          await api("/api/warp/account", { method: "POST", body: { proxy } });
+          closeModal();
+          toast("Учётная запись зарегистрирована");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+}
+
+// Параметры обфускации: содержимое вкладки «Параметры».
+function obfsParamsHTML() {
   const o = warpScanOpts;
-  const body = el(`<div class="form-grid">
+  return `<div class="form-grid">
     ${sel("wobs-prof", "Профиль сигнатуры", o.profile, WARP_PROFILES)}
     ${fld("wobs-dom", "Домен (пусто — авто)", o.domain, { help: "Домен, вшитый в пакеты I1–I5" })}
     ${fld("wobs-jc", "Jc — junk-пакетов", String(o.jc), { type: "number" })}
     ${fld("wobs-jmin", "Jmin — мин. размер, байт", String(o.jmin), { type: "number" })}
     ${fld("wobs-jmax", "Jmax — макс. размер, байт", String(o.jmax), { type: "number" })}
+  </div>`;
+}
+
+// Строки попыток подбора (вкладка find-junk).
+function fjAttemptsHTML() {
+  const fj = state.warpFj;
+  if (!fj || !fj.attempts || !fj.attempts.length) {
+    return '<p class="muted small">Попыток ещё нет — нажмите «Подобрать».</p>';
+  }
+  const o = warpScanOpts;
+  return `<div class="fj-rows">${fj.attempts.map((a, i) => {
+    const applied = o.protocol === "awg" && o.profile === a.profile &&
+      (o.domain || "") === (a.domain || "") &&
+      o.jc === a.jc && o.jmin === a.jmin && o.jmax === a.jmax;
+    const best = i === fj.best;
+    return `<button type="button" class="fj-row ${best ? "best" : ""} ${applied ? "selected" : ""}"
+      data-fj-idx="${i}">
+      <span class="mono">#${a.n}</span>
+      <span class="mono">${esc(a.profile)}</span>
+      ${a.domain ? `<span class="mono muted">· ${esc(a.domain)}</span>` : ""}
+      <span class="mono">Jc ${a.jc} (${a.jmin}–${a.jmax})</span>
+      <span class="mono grow">${a.hits}/${a.total} (${a.pct}%)</span>
+      ${applied ? '<span class="badge badge-up">Применено</span>' : ""}
+      ${best && !applied ? '<span class="badge badge-accent">лучшая</span>' : ""}
+    </button>`;
+  }).join("")}</div>`;
+}
+
+// Подпись лучшей попытки под таблицей.
+function fjFootHTML() {
+  const fj = state.warpFj;
+  if (!fj || fj.best == null || fj.best < 0 || !fj.attempts || !fj.attempts[fj.best]) {
+    return "";
+  }
+  const a = fj.attempts[fj.best];
+  return `<p class="mono small muted">Лучший: #${a.n} · ${esc(a.profile)}` +
+    `${a.domain ? " · " + esc(a.domain) : ""}` +
+    ` · Jc ${a.jc} (${a.jmin}–${a.jmax}) · ${a.hits}/${a.total} (${a.pct}%)</p>`;
+}
+
+// Содержимое вкладки «Подбор find-junk».
+function fjPanelHTML() {
+  const fj = state.warpFj || { running: false, attempts: [] };
+  const running = !!fj.running;
+  return `
+    <div class="row">
+      <button class="btn btn-primary btn-sm" id="fj-run" type="button" ${running ? "disabled" : ""}>Подобрать</button>
+      <button class="btn btn-sm" id="fj-stop" type="button" ${running ? "" : "disabled"}>Остановить</button>
+      <span class="small muted grow">Случайный перебор Jc/Jmin/Jmax и профиля I1–I5 по 15 подсетям WARP</span>
+    </div>
+    <div class="row mt-14">
+      <label class="small muted">Профиль для перебора
+        <select id="fj-prof" class="peer-search">
+          <option value="random">случайный (random)</option>
+          ${WARP_PROFILES.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}
+        </select></label>
+      <label class="small muted">Попыток
+        <input id="fj-attempts" type="number" min="1" max="30" class="peer-search input-sm" value="10"></label>
+      <label class="small muted">Порог, %
+        <input id="fj-threshold" type="number" min="50" max="100" class="peer-search input-sm" value="95"></label>
+      <label class="small muted">Пул доменов I1
+        <select id="fj-preset" class="peer-search">
+          <option value="">Стандартный</option>
+          <option value="ru_whitelist">Белые списки РФ</option>
+          <option value="cdn">CDN</option>
+        </select></label>
+    </div>
+    ${fj.error ? `<p class="small err">${esc(fj.error)}</p>` : ""}
+    <div id="fj-attempts" class="mt-14">${fjAttemptsHTML()}</div>
+    <div id="fj-foot" class="mt-10">${fjFootHTML()}</div>
+    <p class="small muted mt-10">Нажмите строку попытки, чтобы применить этот набор вместо лучшего.</p>`;
+}
+
+// Привязки строк подбора (вызывается после каждой отрисовки списка).
+function bindFjRows() {
+  $$("[data-fj-idx]").forEach((b) => {
+    b.addEventListener("click", () => {
+      applyFjAttempt(parseInt(b.getAttribute("data-fj-idx"), 10));
+    });
+  });
+}
+
+// Применить набор параметров из попытки к следующему скану.
+function applyFjAttempt(i) {
+  const fj = state.warpFj;
+  const a = fj && fj.attempts && fj.attempts[i];
+  if (!a) return;
+  warpScanOpts.protocol = "awg";
+  warpScanOpts.profile = a.profile;
+  warpScanOpts.domain = a.domain || "";
+  warpScanOpts.jc = a.jc;
+  warpScanOpts.jmin = a.jmin;
+  warpScanOpts.jmax = a.jmax;
+  toast(`Набор #${a.n} применён — будет отправлен при следующем скане`);
+  refreshObfsDialog();
+  render();
+}
+
+// Обновление открытого диалога обфускации (вкладка find-junk).
+function refreshObfsDialog() {
+  const box = document.getElementById("fj-attempts");
+  if (!box) return;
+  box.innerHTML = fjAttemptsHTML();
+  const foot = document.getElementById("fj-foot");
+  if (foot) foot.innerHTML = fjFootHTML();
+  bindFjRows();
+  const running = !!(state.warpFj && state.warpFj.running);
+  const run = document.getElementById("fj-run");
+  if (run) run.disabled = running;
+  const stop = document.getElementById("fj-stop");
+  if (stop) stop.disabled = !running;
+}
+
+// Запуск подбора с параметрами из формы.
+async function fjStartFromForm() {
+  const get = (id) => parseInt(document.getElementById(id).value, 10);
+  try {
+    await api("/api/warp/findjunk", { method: "POST", body: {
+      profile: document.getElementById("fj-prof").value,
+      preset: document.getElementById("fj-preset").value,
+      attempts: get("fj-attempts"),
+      threshold: get("fj-threshold"),
+      ifname: warpScanOpts.iface || "",
+    } });
+    toast("Подбор запущен");
+    const d = await api("/api/warp/findjunk");
+    state.warpFj = d.findjunk || null;
+    refreshObfsDialog();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+// Диалог параметров обфускации (чип «AWG: …»): вкладки «Параметры»
+// и «Подбор find-junk» — как в awg-manager.
+function openWarpObfsDialog(tab) {
+  tab = tab === "fj" ? "fj" : "params";
+  const body = el(`<div>
+    <div class="seg">
+      <button type="button" data-obfs-tab="params" class="${tab === "params" ? "active" : ""}">Параметры</button>
+      <button type="button" data-obfs-tab="fj" class="${tab === "fj" ? "active" : ""}">Подбор find-junk</button>
+    </div>
+    <div id="obfs-body" class="mt-14">${tab === "params" ? obfsParamsHTML() : fjPanelHTML()}</div>
   </div>`);
-  openModal("Параметры обфускации рукопожатия AmneziaWG", body, [
-    { label: "Отмена", onClick: closeModal },
-    {
+  const buttons = [{ label: "Отмена", onClick: closeModal }];
+  if (tab === "params") {
+    buttons.push({
       label: "Сохранить",
       primary: true,
       onClick: (root) => {
@@ -4577,8 +4816,29 @@ function openWarpObfsDialog() {
         toast("Обфускация сохранена — применится при следующем скане");
         render();
       },
-    },
-  ]);
+    });
+  }
+  openModal("Параметры обфускации рукопожатия AmneziaWG", body, buttons);
+
+  $$("[data-obfs-tab]").forEach((b) => {
+    b.addEventListener("click", () => openWarpObfsDialog(b.getAttribute("data-obfs-tab")));
+  });
+  if (tab === "fj") {
+    const run = $("#fj-run", body);
+    if (run) run.addEventListener("click", fjStartFromForm);
+    const stop = $("#fj-stop", body);
+    if (stop) stop.addEventListener("click", async () => {
+      try {
+        await api("/api/warp/findjunk/stop", { method: "POST", body: {} });
+        const d = await api("/api/warp/findjunk");
+        state.warpFj = d.findjunk || null;
+        refreshObfsDialog();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    bindFjRows();
+  }
 }
 
 // Диалог маршрута сканера (чип «Маршрут»).
@@ -4643,9 +4903,11 @@ function openWarpImport() {
 async function renderWarpVPN() {
   let data, scanData;
   try {
-    [data, scanData] = await Promise.all([
-      api("/api/warp/account"), api("/api/warp/scan"),
+    let fjData;
+    [data, scanData, fjData] = await Promise.all([
+      api("/api/warp/account"), api("/api/warp/scan"), api("/api/warp/findjunk"),
     ]);
+    state.warpFj = (fjData && fjData.findjunk) || null;
   } catch (err) {
     $("#view").innerHTML = `${vpnTabs()}<div class="alert alert-err">${esc(err.message)}</div>`;
     return;
@@ -4743,7 +5005,7 @@ async function renderWarpVPN() {
               class="${o.protocol === "wg" ? "active" : ""}">WireGuard</button>
           </div>
           <label class="small muted">Лимит
-            <input id="warp-limit" type="number" min="1" max="100" class="peer-search" style="width:64px"
+            <input id="warp-limit" type="number" min="1" max="100" class="peer-search input-sm"
               value="${o.limit}"></label>
           <button class="btn btn-primary btn-sm" id="warp-scan" type="button"
             ${a && !st.running ? "" : "disabled"}>Сканировать</button>
@@ -4763,7 +5025,8 @@ async function renderWarpVPN() {
 
   // Пока скан идёт — обновляем картинку; при уходе со страницы опрос
   // останавливается сам.
-  if (st.running) {
+  const polling = st.running || (state.warpFj && state.warpFj.running);
+  if (polling) {
     if (!warpScanTimer) {
       warpScanTimer = setInterval(() => {
         if (state.vpnTab === "warp" && location.hash === "#/vpn") {
@@ -4779,9 +5042,11 @@ async function renderWarpVPN() {
     warpScanTimer = null;
   }
 
+  refreshObfsDialog();
+
   const on = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
   on("warp-chip-acct", () => openWarpAccountDialog(a));
-  on("warp-chip-obfs", openWarpObfsDialog);
+  on("warp-chip-obfs", () => openWarpObfsDialog("params"));
   on("warp-chip-route", openWarpRouteDialog);
   on("warp-scan", async () => {
     try {

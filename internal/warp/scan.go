@@ -351,6 +351,11 @@ type Scanner struct {
 	mu     sync.Mutex
 	state  ScanState
 	cancel context.CancelFunc
+
+	// Подбор маскировки (find-junk) — отдельное состояние.
+	fjMu     sync.Mutex
+	fjState  FJState
+	fjCancel context.CancelFunc
 }
 
 // NewScanner создаёт остановленный сканер.

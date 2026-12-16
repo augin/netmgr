@@ -1,7 +1,9 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 
 	"netmgr/internal/auth"
 	"netmgr/internal/warp"
@@ -45,11 +47,12 @@ func (s *Server) handleWarpScanStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"scan": s.warpScanner.State()})
 }
 
-// handleWarpAccountUpdate — правка учётной записи (пока: endpoint
+// handleWarpAccountUpdate — правка учётной записи: endpoint подключения
 // подключения, выбранный из результатов скана).
 func (s *Server) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Endpoint string `json:"endpoint"`
+		Address  string `json:"address"` // IPv4 туннеля (скан и новые туннели)
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -64,16 +67,125 @@ func (s *Server) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, "учётная запись WARP не зарегистрирована")
 		return
 	}
-	ep := warp.NormalizeEndpoint(req.Endpoint)
-	if ep == "" {
-		writeError(w, http.StatusBadRequest, "некорректный endpoint: укажите адрес и порт")
+	detail := ""
+	if ep := strings.TrimSpace(req.Endpoint); ep != "" {
+		norm := warp.NormalizeEndpoint(ep)
+		if norm == "" {
+			writeError(w, http.StatusBadRequest, "некорректный endpoint: укажите адрес и порт")
+			return
+		}
+		acct.Endpoint = norm
+		detail = "endpoint=" + norm
+	}
+	if addr := strings.TrimSpace(req.Address); addr != "" {
+		norm, err := warp.NormalizeAddress(addr)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		acct.AddressV4 = norm
+		detail = "address=" + norm
+	}
+	if detail == "" {
+		writeError(w, http.StatusBadRequest, "укажите endpoint или address")
 		return
 	}
-	acct.Endpoint = ep
 	if err := warp.Save(acct); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "warp.endpoint", "endpoint="+ep)
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "warp.account.update", detail)
 	writeJSON(w, http.StatusOK, map[string]any{"account": warpView(acct)})
+}
+
+// handleWarpLicense — привязка ключа WARP+ (PUT /reg/{id}/account).
+func (s *Server) handleWarpLicense(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		License string `json:"license"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	acct, err := warp.Load()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if acct == nil {
+		writeError(w, http.StatusNotFound, "учётная запись WARP не зарегистрирована")
+		return
+	}
+	if err := warp.ApplyLicense(r.Context(), nil, acct, req.License); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := warp.Save(acct); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "warp.license", "ключ WARP+ привязан")
+	writeJSON(w, http.StatusOK, map[string]any{"account": warpView(acct)})
+}
+
+// handleWarpRotate — перевыпуск ключа на месте; существующим клиентам
+// понадобится новый .conf.
+func (s *Server) handleWarpRotate(w http.ResponseWriter, r *http.Request) {
+	acct, err := warp.Load()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if acct == nil {
+		writeError(w, http.StatusNotFound, "учётная запись WARP не зарегистрирована")
+		return
+	}
+	if err := warp.RotateKey(r.Context(), nil, acct); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if err := warp.Save(acct); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "warp.rotate",
+		"ключ перевыпущен — клиентам нужен новый .conf")
+	writeJSON(w, http.StatusOK, map[string]any{"account": warpView(acct)})
+}
+
+// handleWarpFJStart — запуск подбора маскировки (find-junk).
+func (s *Server) handleWarpFJStart(w http.ResponseWriter, r *http.Request) {
+	var params warp.FindJunkParams
+	if err := decodeJSON(r, &params); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	acct, err := warp.Load()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if acct == nil {
+		writeError(w, http.StatusBadRequest, "зарегистрируйте учётную запись WARP")
+		return
+	}
+	if err := s.warpScanner.FindJunkStart(acct, params); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "warp.findjunk.start",
+		fmt.Sprintf("профиль=%s порог=%d%%", params.Profile, params.Threshold))
+	writeJSON(w, http.StatusOK, map[string]any{"findjunk": s.warpScanner.FindJunkState()})
+}
+
+// handleWarpFJGet — состояние подбора маскировки.
+func (s *Server) handleWarpFJGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"findjunk": s.warpScanner.FindJunkState()})
+}
+
+// handleWarpFJStop — остановка подбора.
+func (s *Server) handleWarpFJStop(w http.ResponseWriter, r *http.Request) {
+	s.warpScanner.FindJunkStop()
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "warp.findjunk.stop", "подбор остановлен")
+	writeJSON(w, http.StatusOK, map[string]any{"findjunk": s.warpScanner.FindJunkState()})
 }

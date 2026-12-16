@@ -144,10 +144,13 @@ func (m accountMeta) isWarpPlus() bool {
 	}
 }
 
-// apiStatusError — HTTP-ошибка ответа самого Cloudflare (не сбой сети).
+// apiStatusError — HTTP-ошибка ответа самого Cloudflare (не сбой сети);
+// CFCode/CFMessage — первая ошибка из конверта errors[] ответа.
 type apiStatusError struct {
-	Code int
-	Body string
+	Code      int
+	Body      string
+	CFCode    int
+	CFMessage string
 }
 
 func (e *apiStatusError) Error() string {
@@ -155,12 +158,28 @@ func (e *apiStatusError) Error() string {
 }
 
 // apiDo выполняет запрос к API и разбирает ответ.
-func apiDo(ctx context.Context, client *http.Client, method, url, token string, body any, out any) error {
+// parseCFEnvelope достаёт первую ошибку из конверта errors[] ответа.
+func parseCFEnvelope(raw []byte) (int, string) {
+	var env struct {
+		Errors []struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || len(env.Errors) == 0 {
+		return 0, ""
+	}
+	return env.Errors[0].Code, strings.TrimSpace(env.Errors[0].Message)
+}
+
+// apiDoBody выполняет запрос и возвращает тело ответа — для ответов,
+// которые разбираются вручную (лицензия, метаданные).
+func apiDoBody(ctx context.Context, client *http.Client, method, url, token string, body any) ([]byte, error) {
 	var rdr io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rdr = bytes.NewReader(data)
 	}
@@ -168,7 +187,7 @@ func apiDo(ctx context.Context, client *http.Client, method, url, token string, 
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("CF-Client-Version", apiClientVer)
 	req.Header.Set("User-Agent", apiUserAgent)
@@ -184,7 +203,7 @@ func apiDo(ctx context.Context, client *http.Client, method, url, token string, 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("Cloudflare API: %w", err)
+		return nil, fmt.Errorf("Cloudflare API: %w", err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, apiMaxBody))
@@ -193,7 +212,19 @@ func apiDo(ctx context.Context, client *http.Client, method, url, token string, 
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return &apiStatusError{Code: resp.StatusCode, Body: msg}
+		cfCode, cfMsg := parseCFEnvelope(data)
+		return nil, &apiStatusError{
+			Code: resp.StatusCode, Body: msg, CFCode: cfCode, CFMessage: cfMsg,
+		}
+	}
+	return data, nil
+}
+
+// apiDo — запрос с автоматическим разбором ответа в out.
+func apiDo(ctx context.Context, client *http.Client, method, url, token string, body any, out any) error {
+	data, err := apiDoBody(ctx, client, method, url, token, body)
+	if err != nil {
+		return err
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -403,6 +434,24 @@ func NormalizeEndpoint(raw string) string {
 		return ""
 	}
 	return net.JoinHostPort(strings.TrimSpace(host), port)
+}
+
+// NormalizeAddress приводит IPv4-адрес туннеля к виду x.x.x.x/32
+// (префикс по умолчанию — /32, как у адресов Cloudflare).
+func NormalizeAddress(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, " \t\n\r") {
+		return "", errors.New("некорректный адрес")
+	}
+	host := s
+	if i := strings.Index(s, "/"); i >= 0 {
+		host = s[:i]
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() == nil {
+		return "", errors.New("некорректный IPv4-адрес")
+	}
+	return ip.To4().String() + "/32", nil
 }
 
 // Load читает учётную запись из файла; (nil, nil) — записи нет.

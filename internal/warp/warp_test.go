@@ -30,6 +30,18 @@ func mockCF(t *testing.T) *httptest.Server {
 			},
 		})
 	})
+	mux.HandleFunc("PUT /reg/test-id-123/account", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req["license"] == "bad" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"errors":[{"code":1046,"message":"Invalid license"}]}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"account_type": "paid", "quota": 1000, "premium_data": 1000,
+		})
+	})
 	mux.HandleFunc("PATCH /reg/", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": "test-id-123", "token": "test-token", "warp_enabled": true,
@@ -150,5 +162,80 @@ func TestSaveLoadDelete(t *testing.T) {
 	}
 	if a, _ := Load(); a != nil {
 		t.Errorf("после удаления запись осталась")
+	}
+}
+
+func TestAccountOps(t *testing.T) {
+	mockCF(t)
+	a, err := Register(context.Background(), http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID == "" {
+		t.Fatal("нет Device ID")
+	}
+
+	// Лицензия WARP+ привязывается, тариф обновляется.
+	if err := ApplyLicense(context.Background(), http.DefaultClient, a, "GOOD-KEY"); err != nil {
+		t.Fatalf("лицензия: %v", err)
+	}
+	if !a.WarpPlus {
+		t.Errorf("тариф не обновился: %+v", a)
+	}
+	// Неверный ключ — понятная ошибка.
+	if err := ApplyLicense(context.Background(), http.DefaultClient, a, "bad"); err == nil ||
+		!strings.Contains(err.Error(), "неверный ключ") {
+		t.Errorf("ошибка неверного ключа: %v", err)
+	}
+	// Пустой ключ — отказ без запроса.
+	if err := ApplyLicense(context.Background(), nil, a, "  "); err == nil {
+		t.Errorf("пустой ключ принят")
+	}
+
+	// Перевыпуск меняет ключи, сохраняет регистрацию.
+	oldPriv, oldPub := a.PrivateKey, a.PublicKey
+	if err := RotateKey(context.Background(), http.DefaultClient, a); err != nil {
+		t.Fatalf("перевыпуск: %v", err)
+	}
+	if a.PrivateKey == oldPriv || a.PublicKey == oldPub {
+		t.Error("ключи не изменились")
+	}
+	if a.ID != "test-id-123" || a.Token == "" {
+		t.Errorf("регистрация потеряна: %+v", a.ID)
+	}
+	pub, err := PublicKeyOf(a.PrivateKey)
+	if err != nil || pub != a.PublicKey {
+		t.Errorf("ключи не соответствуют: %v", err)
+	}
+}
+
+func TestNormalizeAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"172.16.0.2":    "172.16.0.2/32",
+		" 10.1.0.5/32 ": "10.1.0.5/32",
+		"172.16.0.2/24": "172.16.0.2/32",
+		"2001:db8::1":   "",
+		"не-адрес":      "",
+		"":              "",
+	} {
+		got, err := NormalizeAddress(in)
+		if want == "" {
+			if err == nil {
+				t.Errorf("%q: ожидался отказ", in)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Errorf("%q: got %q, err %v", in, got, err)
+		}
+	}
+}
+
+func TestRegisterViaProxyValidation(t *testing.T) {
+	if _, err := RegisterViaProxy(context.Background(), "ftp://proxy:3128"); err == nil {
+		t.Error("нечастный схематип прокси принят")
+	}
+	if _, err := RegisterViaProxy(context.Background(), "http://"); err == nil {
+		t.Error("прокси без хоста принят")
 	}
 }

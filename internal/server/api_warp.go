@@ -13,6 +13,7 @@ import (
 // warpAccountView — публичное представление учётной записи WARP:
 // приватный ключ и токен не покидают сервер (кроме скачивания .conf).
 type warpAccountView struct {
+	ID            string    `json:"id"` // Device ID (UUID регистрации)
 	AddressV4     string    `json:"address_v4"`
 	AddressV6     string    `json:"address_v6,omitempty"`
 	PublicKey     string    `json:"public_key"`
@@ -26,6 +27,7 @@ type warpAccountView struct {
 
 func warpView(a *warp.Account) warpAccountView {
 	return warpAccountView{
+		ID:            a.ID,
 		AddressV4:     a.AddressV4,
 		AddressV6:     a.AddressV6,
 		PublicKey:     a.PublicKey,
@@ -57,6 +59,7 @@ func (s *Server) handleWarpAccountGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleWarpAccountPost(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Import string `json:"import"`
+		Proxy  string `json:"proxy"` // HTTP-прокси для регистрации
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -71,7 +74,7 @@ func (s *Server) handleWarpAccountPost(w http.ResponseWriter, r *http.Request) {
 		a, err = warp.Import(text)
 		audit = "warp.import"
 	} else {
-		a, err = warp.Register(r.Context(), nil)
+		a, err = warp.RegisterViaProxy(r.Context(), req.Proxy)
 		audit = "warp.register"
 	}
 	if err != nil {
