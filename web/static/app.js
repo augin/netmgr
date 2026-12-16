@@ -4664,13 +4664,25 @@ function obfsParamsHTML() {
   // Предзаполняем АКТИВНОЙ обфускацией — её видят чип, .conf и туннели.
   const act = (state.warpAccount && state.warpAccount.obfs) || null;
   const o = act || warpScanOpts;
+  // Сигнатура активной обфуски: раскрывается по клику (I1 — большой).
+  const sig = act
+    ? [act.i1, act.i2, act.i3, act.i4, act.i5]
+        .map((v, i) => (v ? `I${i + 1} = ${v}` : ""))
+        .filter(Boolean).join("\n")
+    : "";
   return `<div class="form-grid">
     ${sel("wobs-prof", "Профиль сигнатуры", o.profile, WARP_PROFILES)}
     ${fld("wobs-dom", "Домен (пусто — авто)", o.domain, { help: "Домен, вшитый в пакеты I1–I5" })}
     ${fld("wobs-jc", "Jc — junk-пакетов", String(o.jc), { type: "number" })}
     ${fld("wobs-jmin", "Jmin — мин. размер, байт", String(o.jmin), { type: "number" })}
     ${fld("wobs-jmax", "Jmax — макс. размер, байт", String(o.jmax), { type: "number" })}
-  </div>`;
+  </div>
+  ${sig
+    ? `<details class="sig-details mt-14">
+        <summary class="small muted">Сигнатура I1–I5 (активная) — показать</summary>
+        <pre class="code mt-10">${esc(sig)}</pre>
+      </details>`
+    : '<p class="small muted mt-14">Сигнатура I1–I5 будет сгенерирована при сохранении.</p>'}`;
 }
 
 // Строки попыток подбора (вкладка find-junk).

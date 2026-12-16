@@ -186,6 +186,22 @@ func TestWarpTunnelAndConf(t *testing.T) {
 	if !strings.Contains(string(confBody), "Jc = 7") {
 		t.Errorf("конфиг не обновился:\n%s", confBody)
 	}
+	// Туннель WARP синхронизирован: применяется то, что показывает чип.
+	_, list2 := e.do("GET", "/api/vpn/awg", nil)
+	for _, it := range list2["tunnels"].([]any) {
+		tun := it.(map[string]any)["tunnel"].(map[string]any)
+		if tun["id"] != "warp0" || tun["private_key"] == "" {
+			continue
+		}
+		amn := tun["amnezia"].(map[string]any)
+		if amn["jc"].(float64) != 7 || amn["jmin"].(float64) != 50 {
+			t.Errorf("туннель не синхронизирован: %+v", amn)
+		}
+		if s, _ := amn["i1"].(string); s == "" {
+			t.Errorf("в туннель не попала сигнатура I1")
+		}
+	}
+
 	// Некорректная обфускация — отказ.
 	if status, _ := e.do("PUT", "/api/warp/account", map[string]any{
 		"obfs": map[string]any{"jc": 300, "jmin": 50, "jmax": 150}}); status != http.StatusBadRequest {

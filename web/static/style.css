@@ -1052,3 +1052,8 @@ th.sortable:hover { color: var(--accent); }
 }
 .vb.tone-accent { background: var(--accent-soft); color: var(--accent); }
 .vb.tone-dim { background: var(--bg-muted); color: var(--text-dim); }
+
+/* ---------- раскрытие сигнатуры I1–I5 ---------- */
+.sig-details summary { cursor: pointer; user-select: none; }
+.sig-details summary:hover { color: var(--accent); }
+.sig-details pre { max-height: 220px; overflow: auto; word-break: break-all; white-space: pre-wrap; }

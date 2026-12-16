@@ -111,6 +111,14 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 	s.warpScanner.OnObfs = func(a *warp.Account) {
 		if err := warp.Save(a); err != nil {
 			log.Printf("warp: не удалось сохранить обфускацию: %v", err)
+			return
+		}
+		// Результат автоподбора применяется и к туннелям WARP —
+		// чип показывает то, что реально применяется.
+		if n, err := s.syncWarpTunnels(a); err != nil {
+			log.Printf("warp: туннели не обновлены: %v", err)
+		} else if n > 0 {
+			log.Printf("warp: обфускация применена к %d туннелям", n)
 		}
 	}
 	s.traffic = newTrafficHistory(s.live)
