@@ -103,8 +103,10 @@ type hsIdentity struct {
 }
 
 // newHSIdentity собирает идентичность из ключей в base64 (формат
-// WireGuard). clientID — base64 из 3 байт (config.client_id); пустая
-// строка допустима (тесты).
+// WireGuard). clientID оставлен в сигнатуре для совместимости, но
+// НЕ подставляется в reserved: реальные туннели (ядро amneziawg,
+// Keenetic NativeWG) всегда шлют [0, 0, 0], и подстановка даёт
+// ложноположительные узлы, которые не работают в туннеле.
 func newHSIdentity(privB64, peerB64, clientID string) (*hsIdentity, error) {
 	privRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(privB64))
 	if err != nil || len(privRaw) != 32 {
@@ -136,9 +138,8 @@ func newHSIdentity(privB64, peerB64, clientID string) (*hsIdentity, error) {
 	id.c0 = h256([]byte(wgConstruction))
 	id.h0 = h256(id.c0, []byte(wgIdentifier))
 	id.h0 = h256(id.h0, peerRaw)
-	if cid, err := base64.StdEncoding.DecodeString(strings.TrimSpace(clientID)); err == nil && len(cid) == 3 {
-		id.reserved = [3]byte{cid[0], cid[1], cid[2]}
-	}
+	// reserved — нули, как у настоящего туннеля; clientID не используем.
+	_ = clientID
 	return id, nil
 }
 

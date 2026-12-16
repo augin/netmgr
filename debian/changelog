@@ -1,3 +1,13 @@
+netmgr (1.0.84-1) unstable; urgency=medium
+
+  * Сканер WARP: reserved-байты рукопожатия — нули, как у настоящего
+    туннеля (ядро amneziawg, Keenetic NativeWG). Раньше сканер
+    подставлял туда client_id учётной записи: проверка в сканере
+    проходила, а туннель (шлющий нули) не проходил рукопожатие —
+    ложноположительные узлы (как отмечено в awg-manager).
+
+ -- augin <augin@users.noreply.github.com>  Thu, 17 Dec 2026 16:00:00 +0300
+
 netmgr (1.0.83-1) unstable; urgency=medium
 
   * Обфускация применяется к тому, что показывает чип: сохранение
