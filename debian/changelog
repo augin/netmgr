@@ -1,3 +1,15 @@
+netmgr (1.0.70-1) unstable; urgency=medium
+
+  * Вкладка WARP на странице VPN (этап 1 из порта WarpScout из
+    awg-manager): учётная запись Cloudflare WARP — регистрация через
+    API (api.devices.cloudflare.com с запасным хостом), импорт готовой
+    конфигурации из приложения 1.1.1.1, скачивание warp.conf для
+    клиентов, перерегистрация и удаление. Приватный ключ и токен не
+    покидают сервер, кроме скачивания конфига; файл 0600 в
+    /var/lib/netmgr/warp.json.
+
+ -- augin <augin@users.noreply.github.com>  Wed, 16 Dec 2026 11:30:00 +0300
+
 netmgr (1.0.69-1) unstable; urgency=medium
 
   * Серверы AWG: при создании без параметров обфускации они генерируются

@@ -1545,7 +1545,8 @@ function bindTabs() {
   });
   $$("[data-vpntab]").forEach((b) => {
     b.addEventListener("click", () => {
-      state.vpnTab = b.getAttribute("data-vpntab") === "awg" ? "awg" : "wireguard";
+      const t = b.getAttribute("data-vpntab");
+      state.vpnTab = t === "awg" || t === "warp" ? t : "wireguard";
       render();
     });
   });
@@ -1569,9 +1570,11 @@ function routingTabs() {
 
 // Вкладки страницы «VPN».
 function vpnTabs() {
+  const wgActive = state.vpnTab !== "awg" && state.vpnTab !== "warp";
   return `<div class="tabs">
-    <button class="${state.vpnTab === "awg" ? "" : "active"}" data-vpntab="wireguard" type="button">WireGuard</button>
+    <button class="${wgActive ? "active" : ""}" data-vpntab="wireguard" type="button">WireGuard</button>
     <button class="${state.vpnTab === "awg" ? "active" : ""}" data-vpntab="awg" type="button">AWG (AmneziaWG)</button>
+    <button class="${state.vpnTab === "warp" ? "active" : ""}" data-vpntab="warp" type="button">WARP</button>
   </div>`;
 }
 
@@ -4452,7 +4455,127 @@ function trafficText(status) {
   return `${fmtBytes(rx)} / ${fmtBytes(tx)}`;
 }
 
+// Импорт готовой конфигурации WARP (из приложения 1.1.1.1).
+function openWarpImport() {
+  const body = el(`<div class="field wide">
+    <textarea id="warp-import-text" placeholder=" "></textarea>
+    <label for="warp-import-text">Содержимое warp.conf</label>
+    <div class="help">Вставьте текст конфигурации из приложения Cloudflare (1.1.1.1)</div>
+  </div>`);
+  openModal("Импорт конфигурации WARP", body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Импортировать",
+      primary: true,
+      onClick: async (root) => {
+        const text = $("#warp-import-text", root).value.trim();
+        if (!text) { toast("Конфигурация пуста", "err"); return; }
+        try {
+          await api("/api/warp/account", { method: "POST", body: { import: text } });
+          closeModal();
+          toast("Конфигурация импортирована");
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+}
+
+// Вкладка WARP: учётная запись Cloudflare WARP и конфигурация клиента.
+async function renderWarpVPN() {
+  let data;
+  try {
+    data = await api("/api/warp/account");
+  } catch (err) {
+    $("#view").innerHTML = `${vpnTabs()}<div class="alert alert-err">${esc(err.message)}</div>`;
+    return;
+  }
+  const a = data.account;
+  const card = a ? `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Учётная запись WARP</h2>
+        <p>Клиенты подключаются к Cloudflare WARP с адресами этой учётной записи</p></div>
+        <div class="row">
+          <button class="btn btn-sm" id="warp-conf" type="button">Скачать .conf</button>
+          <button class="btn btn-sm" id="warp-rereg" type="button">Перерегистрировать</button>
+          <button class="btn btn-sm btn-danger" id="warp-del" type="button">Удалить</button>
+        </div>
+      </div>
+      <div class="kv">
+        <div class="kv-row"><span class="k">Адрес клиента</span><span class="v mono">${esc(a.address_v4 || "—")}${a.address_v6 ? ", " + esc(a.address_v6) : ""}</span></div>
+        <div class="kv-row"><span class="k">Тариф</span><span class="v">${a.warp_plus ? "WARP+" : "Бесплатный"}</span></div>
+        <div class="kv-row"><span class="k">Публичный ключ</span><span class="v mono">${esc(a.public_key || "—")}</span></div>
+        <div class="kv-row"><span class="k">Ключ пира</span><span class="v mono">${esc(a.peer_public_key || "—")}</span></div>
+        <div class="kv-row"><span class="k">Endpoint</span><span class="v mono">${esc(a.endpoint || "engage.cloudflareclient.com:2408")}</span></div>
+        <div class="kv-row"><span class="k">Создана</span><span class="v">${new Date(a.created_at).toLocaleString("ru-RU")}</span></div>
+      </div>
+      ${a.imported ? '<p class="muted small">Импортирована из готовой конфигурации.</p>' : ""}
+    </div>` : `
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>Учётная запись WARP</h2>
+        <p>Регистрация даёт адрес Cloudflare WARP и конфигурацию WireGuard для клиентов</p></div>
+      </div>
+      <div class="alert alert-warn">Учётная запись не зарегистрирована.</div>
+      <div class="row">
+        <button class="btn btn-primary" id="warp-reg" type="button">Зарегистрировать</button>
+        <button class="btn" id="warp-import" type="button">Импортировать конфиг…</button>
+      </div>
+    </div>`;
+
+  $("#view").innerHTML = `${vpnTabs()}<div id="job-slot"></div>${card}`;
+
+  const on = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
+  on("warp-reg", async () => {
+    try {
+      await api("/api/warp/account", { method: "POST", body: {} });
+      toast("Учётная запись зарегистрирована");
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  on("warp-import", openWarpImport);
+  on("warp-conf", () => {
+    const link = document.createElement("a");
+    link.href = "/api/warp/conf";
+    link.download = "warp.conf";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  });
+  on("warp-rereg", () => confirmDialog("Перерегистрация WARP",
+    "Текущая учётная запись будет заменена — существующие клиенты перестанут работать до выдачи нового конфига. Продолжить?",
+    async () => {
+      try {
+        await api("/api/warp/account", { method: "POST", body: {} });
+        toast("Учётная запись перерегистрирована");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }));
+  on("warp-del", () => confirmDialog("Удаление учётной записи WARP",
+    "Учётная запись будет удалена, конфигурации клиентов перестанут работать. Продолжить?",
+    async () => {
+      try {
+        await api("/api/warp/account", { method: "DELETE" });
+        toast("Учётная запись удалена");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }));
+}
+
 async function renderVPN() {
+  if (state.vpnTab === "warp") {
+    await renderWarpVPN();
+    return;
+  }
   const kind = state.vpnTab === "awg" ? "awg" : "wireguard";
   let data;
   try {
