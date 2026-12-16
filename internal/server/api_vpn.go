@@ -257,6 +257,11 @@ func (s *Server) vpnSetState(w http.ResponseWriter, r *http.Request, up bool) {
 			"состояние изменено, но правило файрвола не обновлено: "+err.Error())
 		return
 	}
+	if up {
+		// Рукопожатие ленивое: подталкиваем трафиком через интерфейс,
+		// чтобы панель сразу показала его после включения.
+		triggerTunnelHandshake(id)
+	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), action,
 		fmt.Sprintf("%s: %s", vpnKindName(kind), id))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -288,4 +293,42 @@ func (s *Server) handleVPNKeygen(w http.ResponseWriter, r *http.Request) {
 		"public_key":    public,
 		"preshared_key": psk,
 	})
+}
+
+// handleVPNConnectivity — проверка связи через интерфейс туннеля:
+// HTTP-проба к cp.cloudflare.com/generate_204 (как в awg-manager),
+// возвращает задержку; трафик пробы поднимает рукопожатие WireGuard.
+func (s *Server) handleVPNConnectivity(w http.ResponseWriter, r *http.Request) {
+	kind, ok := vpnKind(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "неизвестный тип туннеля")
+		return
+	}
+	id := r.PathValue("id")
+	if !ifaceSafe(id) {
+		writeError(w, http.StatusBadRequest, "недопустимое имя интерфейса")
+		return
+	}
+	if !vpn.Status(kind, id).Up {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"connected": false, "reason": "tunnel_not_running",
+		})
+		return
+	}
+	res := vpn.CheckConnectivity(r.Context(), id)
+	writeJSON(w, http.StatusOK, res)
+}
+
+// ifaceSafe — имя интерфейса безопасно для пути/команды.
+func ifaceSafe(id string) bool {
+	if id == "" || len(id) > 15 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+			c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
 }

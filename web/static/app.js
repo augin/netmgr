@@ -5335,6 +5335,108 @@ async function renderWarpVPN() {
   on("warp-del", warpDeleteAccount);
 }
 
+/* ===== проверка связи через туннель (как в awg-manager) ===== */
+// vpnConn[id] = { state: "checking" | "ok" | "fail", ms, reason }
+const vpnConn = {};
+let vpnConnTimer = null;
+let vpnConnPoll = null;
+
+function stopVPNConnectivityPolling() {
+  if (vpnConnTimer) {
+    clearInterval(vpnConnTimer);
+    vpnConnTimer = null;
+  }
+  vpnConnPoll = null;
+}
+
+// Ячейка «Связь»: кнопка-индикатор (задержка / нет связи / проверка).
+function vpnConnCellHTML(kind, id) {
+  const c = vpnConn[id];
+  const attr = `data-vpn-check="${esc(kind)}:${esc(id)}"`;
+  if (!c) {
+    return `<button class="btn btn-sm" ${attr} type="button" title="Проверить связь через туннель">Проверить</button>`;
+  }
+  if (c.state === "checking") {
+    return `<button type="button" class="ping-btn md is-checking" ${attr} title="Проверка…" disabled>... ${PING_REFRESH_SVG}</button>`;
+  }
+  if (c.state === "ok") {
+    const tier = c.ms < 100 ? "good" : c.ms < 150 ? "warn" : c.ms < 220 ? "high" : "bad";
+    return `<button type="button" class="ping-btn md tier-${tier}" ${attr} title="Проверить связь">${c.ms}ms ${PING_REFRESH_SVG}</button>`;
+  }
+  return `<button type="button" class="ping-btn md tier-bad" ${attr} title="${esc(c.reason || "нет связи")}">нет связи ${PING_REFRESH_SVG}</button>`;
+}
+
+// Значок обновления кнопки проверки связи (lucide refresh-cw).
+const PING_REFRESH_SVG = '<span class="refresh-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="11" height="11"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></span>';
+
+function bindVpnConnCells(root) {
+  (root || document).querySelectorAll("[data-vpn-check]").forEach((b) => {
+    b.onclick = () => {
+      const v = b.getAttribute("data-vpn-check");
+      const i = v.indexOf(":");
+      checkVPNConnectivity(v.slice(0, i), v.slice(i + 1));
+    };
+  });
+}
+
+function updateVpnConnCell(kind, id) {
+  const el = document.getElementById("vpn-conn-" + id);
+  if (!el) return;
+  el.innerHTML = vpnConnCellHTML(kind, id);
+  bindVpnConnCells(el);
+}
+
+async function checkVPNConnectivity(kind, id) {
+  vpnConn[id] = { state: "checking" };
+  updateVpnConnCell(kind, id);
+  try {
+    const res = await api(`/api/vpn/${kind}/${encodeURIComponent(id)}/check`,
+      { method: "POST", body: {} });
+    if (res.connected) {
+      vpnConn[id] = { state: "ok", ms: res.latency_ms || 1 };
+    } else {
+      vpnConn[id] = { state: "fail", reason: res.reason || "нет связи" };
+    }
+  } catch (err) {
+    vpnConn[id] = { state: "fail", reason: err.message };
+  }
+  updateVpnConnCell(kind, id);
+  // Успешная проверка подняла рукопожатие — перерисуем страницу,
+  // чтобы колонка «Рукопожатие» тоже обновилась.
+  if (vpnConn[id] && vpnConn[id].state === "ok" &&
+      state.vpnTab !== "warp" && location.hash === "#/vpn") {
+    render();
+  }
+}
+
+// Автопроверка поднятых туннелей: сразу после отрисовки (с разбежкой)
+// и повторно раз в 60 с, пока открыта страница VPN (как в awg-manager).
+function startVPNConnectivityPolling(kind, items) {
+  const upIds = [];
+  items.forEach((it, i) => {
+    const t = it.tunnel;
+    const up = !!(it.status && it.status.up);
+    if (!up) {
+      delete vpnConn[t.id];
+      return;
+    }
+    upIds.push(t.id);
+    if (!vpnConn[t.id]) {
+      vpnConn[t.id] = { state: "checking" };
+      updateVpnConnCell(kind, t.id);
+      setTimeout(() => checkVPNConnectivity(kind, t.id), i * 180);
+    }
+  });
+  vpnConnPoll = { kind, ids: upIds };
+  vpnConnTimer = setInterval(() => {
+    if (!vpnConnPoll) return;
+    vpnConnPoll.ids.forEach((id) => {
+      delete vpnConn[id]; // принудительная перепроверка
+      checkVPNConnectivity(vpnConnPoll.kind, id);
+    });
+  }, 60000);
+}
+
 async function renderVPN() {
   if (state.vpnTab === "warp") {
     await renderWarpVPN();
@@ -5369,7 +5471,7 @@ async function renderVPN() {
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th class="col-switch"></th><th>Имя</th><th>Интерфейс</th><th>Адрес</th><th>Пиры</th><th>Рукопожатие</th><th>Трафик RX / TX</th><th>Загрузка</th><th></th></tr>
+            <tr><th class="col-switch"></th><th>Имя</th><th>Интерфейс</th><th>Адрес</th><th>Пиры</th><th>Рукопожатие</th><th>Связь</th><th>Трафик RX / TX</th><th>Загрузка</th><th></th></tr>
           </thead>
           <tbody>
             ${items.length ? items.map((it) => {
@@ -5395,6 +5497,7 @@ async function renderVPN() {
                 <td class="mono">${esc(t.address || "—")}</td>
                 <td>${peers.length}${peers.length ? `<div class="muted small">${esc((peers[0].endpoint || peers[0].allowed_ips || "").split(",")[0])}</div>` : ""}</td>
                 <td>${esc(handshakeText(st))}</td>
+                <td id="vpn-conn-${esc(t.id)}">${st.up ? vpnConnCellHTML(kind, t.id) : '—'}</td>
                 <td class="mono">${esc(trafficText(st))}</td>
                 <td>${it.boot ? '<span class="badge badge-up">при загрузке</span>' : '<span class="badge badge-down">вручную</span>'}</td>
                 <td>
@@ -5404,7 +5507,7 @@ async function renderVPN() {
                   </div>
                 </td>
               </tr>`;
-            }).join("") : '<tr><td colspan="9" class="muted">Туннелей нет</td></tr>'}
+            }).join("") : '<tr><td colspan="10" class="muted">Туннелей нет</td></tr>'}
           </tbody>
         </table>
       </div>
@@ -5419,6 +5522,9 @@ async function renderVPN() {
         Туннель с AllowedIPs 0.0.0.0/0 перенаправляет через себя весь трафик — следите за маршрутом до этой панели.
       </div>
     </div>`;
+
+  bindVpnConnCells($("#view"));
+  startVPNConnectivityPolling(kind, items);
 
   const findTunnel = (id) => {
     const item = items.find((it) => it.tunnel.id === id);
@@ -6128,6 +6234,7 @@ async function render() {
   stopTrafficPolling();
   stopAddonsPolling();
   stopFircMonitorPolling();
+  stopVPNConnectivityPolling();
   setChrome(true);
   const path = (location.hash || "#/dashboard").slice(1);
   const page = routes[path] || routes["/dashboard"];

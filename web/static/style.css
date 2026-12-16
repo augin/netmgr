@@ -1057,3 +1057,25 @@ th.sortable:hover { color: var(--accent); }
 .sig-details summary { cursor: pointer; user-select: none; }
 .sig-details summary:hover { color: var(--accent); }
 .sig-details pre { max-height: 220px; overflow: auto; word-break: break-all; white-space: pre-wrap; }
+
+/* ---------- кнопка проверки связи (ping-btn, как в awg-manager) ---------- */
+.ping-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 8px; cursor: pointer;
+  border: 1px solid currentColor; background: transparent;
+  font: inherit; font-size: 12.5px; font-weight: 650;
+  font-family: var(--mono); white-space: nowrap;
+  transition: background 0.12s;
+}
+.ping-btn:hover:not(:disabled) { background: var(--accent-soft); }
+.ping-btn:disabled { cursor: default; }
+.ping-btn.tier-good { color: var(--ok); }
+.ping-btn.tier-warn { color: var(--warn); }
+.ping-btn.tier-high { color: var(--err); }
+.ping-btn.tier-bad { color: var(--err); }
+.ping-btn.is-checking { color: var(--text-dim); }
+.ping-btn .refresh-icon { display: inline-flex; opacity: 0.8; }
+.ping-btn .refresh-icon svg { display: block; }
+.ping-btn:hover:not(:disabled) .refresh-icon { transform: rotate(90deg); transition: transform 0.2s; }
+.ping-btn.is-checking .refresh-icon svg { animation: ping-spin 1s linear infinite; }
+@keyframes ping-spin { to { transform: rotate(360deg); } }

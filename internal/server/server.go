@@ -284,6 +284,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/vpn/{kind}/{id}", authed(s.handleVPNDelete))
 	mux.Handle("POST /api/vpn/{kind}/{id}/up", authed(s.handleVPNUp))
 	mux.Handle("POST /api/vpn/{kind}/{id}/down", authed(s.handleVPNDown))
+	mux.Handle("POST /api/vpn/{kind}/{id}/check", authed(s.handleVPNConnectivity))
 	mux.Handle("GET /api/vpn-servers", authed(s.handleVPNServersList))
 	mux.Handle("POST /api/vpn-servers", authed(s.handleVPNServerCreate))
 	mux.Handle("PUT /api/vpn-servers/{kind}/{id}", authed(s.handleVPNServerUpdate))

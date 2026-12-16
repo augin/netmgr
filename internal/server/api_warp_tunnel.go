@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"syscall"
+	"time"
 
 	"netmgr/internal/auth"
 	"netmgr/internal/vpn"
@@ -172,9 +174,46 @@ func (s *Server) handleWarpTunnelSwap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.applyLiveIfUp(req.Kind, req.ID)
+	if vpn.Status(req.Kind, req.ID).Up {
+		// Рукопожатие ленивое — подталкиваем, чтобы панель сразу
+		// показала его после подмены.
+		triggerTunnelHandshake(req.ID)
+	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "warp.tunnel.swap",
 		fmt.Sprintf("%s/%s: endpoint=%s обфускация=%v", req.Kind, req.ID, ep, obfsApplied))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tunnel": t, "kind": req.Kind, "status": vpn.Status(req.Kind, req.ID),
 	})
+}
+
+// triggerTunnelHandshake подталкивает WireGuard к рукопожатию: шлёт
+// маленький UDP-пакет через интерфейс туннеля (SO_BINDTODEVICE) —
+// рукопожатие ленивое и без исходящего трафика не начинается, а при
+// Table = off роутер сам в туннель ничего не отправляет. Результат не
+// важен: handshake обновляется в списке туннелей.
+func triggerTunnelHandshake(id string) {
+	go func() {
+		d := &net.Dialer{
+			Timeout: 2 * time.Second,
+			Control: func(network, address string, c syscall.RawConn) error {
+				var opErr error
+				if err := c.Control(func(fd uintptr) {
+					opErr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET,
+						syscall.SO_BINDTODEVICE, id)
+				}); err != nil {
+					return err
+				}
+				return opErr
+			},
+		}
+		conn, err := d.Dial("udp4", "1.1.1.1:53")
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		_, _ = conn.Write([]byte{0})
+		buf := make([]byte, 16)
+		_, _ = conn.Read(buf)
+	}()
 }
