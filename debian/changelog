@@ -1,3 +1,11 @@
+netmgr (1.0.78-1) unstable; urgency=medium
+
+  * Создание туннеля WARP: добавляется Table = off — при AllowedIPs
+    0.0.0.0/0 wg-quick иначе перехватывал бы маршрут по умолчанию
+    самого роутера.
+
+ -- augin <augin@users.noreply.github.com>  Thu, 17 Dec 2026 12:30:00 +0300
+
 netmgr (1.0.77-1) unstable; urgency=medium
 
   * Сканер: проверки внутри туннеля после рукопожатия — перенос

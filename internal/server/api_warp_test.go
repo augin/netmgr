@@ -136,6 +136,10 @@ func TestWarpTunnelAndConf(t *testing.T) {
 	if tun["id"] != "warp0" {
 		t.Errorf("имя туннеля: %v", tun["id"])
 	}
+	// Table = off — иначе wg-quick перехватил бы маршрут по умолчанию.
+	if tun["table"] != "off" {
+		t.Errorf("таблица маршрутов: %v, ожидалась off", tun["table"])
+	}
 	peers := tun["peers"].([]any)
 	peer := peers[0].(map[string]any)
 	if peer["endpoint"] != "188.114.96.8:2408" {

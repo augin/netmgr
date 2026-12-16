@@ -68,9 +68,12 @@ func (s *Server) handleWarpTunnelCreate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	t := &vpn.Tunnel{
-		ID:         id,
-		Name:       "WARP " + host,
-		Address:    acct.AddressV4,
+		ID:      id,
+		Name:    "WARP " + host,
+		Address: acct.AddressV4,
+		// Table = off: при AllowedIPs 0.0.0.0/0 wg-quick иначе
+		// перехватил бы маршрут по умолчанию самого роутера.
+		Table:      "off",
 		PrivateKey: acct.PrivateKey,
 		MTU:        1280,
 		Amnezia:    amn,
