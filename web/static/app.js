@@ -4462,7 +4462,26 @@ let warpScanTimer = null;
 const warpScanOpts = {
   protocol: "awg", profile: "quic_initial", domain: "",
   jc: 4, jmin: 40, jmax: 70, limit: 10, iface: "",
+  // Фильтры скана (evaluate в awg-manager).
+  maxRtt: 0, exclColos: [], countries: [],
+  probeTG: false, autopick: false,
 };
+
+// Флаг страны из ISO-кода (RU → 🇷🇺).
+function flagOf(code) {
+  if (!code || code.length !== 2) return "";
+  const A = 0x1F1E6;
+  return String.fromCodePoint(
+    ...code.toUpperCase().split("").map((c) => A + c.charCodeAt(0) - 65));
+}
+
+// Список кодов в виде чипов (дата-центры, страны).
+function warpChips(field, list, label) {
+  if (!list.length) return "";
+  return `<span class="small muted">${esc(label)}:</span> ` +
+    list.map((c) => `<span class="chip mono">${esc(c)}` +
+      `<button class="chip-x" data-warp-chip="${field}:${esc(c)}" type="button" aria-label="Убрать">✕</button></span>`).join(" ");
+}
 
 // Профили сигнатур I1–I5 (как в awg-manager).
 const WARP_PROFILES = [
@@ -4844,6 +4863,50 @@ function openWarpObfsDialog(tab) {
   }
 }
 
+// Подмена узла в существующем туннеле (кнопка в таблице попаданий).
+async function openWarpReplaceDialog(endpoint) {
+  const items = [];
+  for (const kind of ["awg", "wireguard"]) {
+    try {
+      const d = await api("/api/vpn/" + kind);
+      (d.tunnels || []).forEach((it) => items.push({ kind, t: it.tunnel }));
+    } catch (err) { /* вида нет — пропускаем */ }
+  }
+  if (!items.length) {
+    toast("Нет туннелей — сначала «Создать»", "err");
+    return;
+  }
+  const opts = items.map((it, i) =>
+    [String(i), `${it.t.name || it.t.id} (${it.kind})`]);
+  const body = el(`<div>${sel("wrep-tun", "Туннель", "0", opts,
+    { help: "Endpoint первого пира будет заменён на " + endpoint })}</div>`);
+  openModal("Подменить узел", body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Подменить",
+      primary: true,
+      onClick: async (root) => {
+        const it = items[parseInt($("#wrep-tun", root).value, 10)];
+        if (!it) return;
+        if (!it.t.peers || !it.t.peers.length) {
+          toast("В туннеле нет пиров", "err");
+          return;
+        }
+        it.t.peers[0].endpoint = endpoint;
+        try {
+          await api(`/api/vpn/${it.kind}/${encodeURIComponent(it.t.id)}`,
+            { method: "PUT", body: it.t });
+          closeModal();
+          toast(`Узел туннеля ${it.t.id} заменён — перезапустите его`);
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      },
+    },
+  ]);
+}
+
 // Диалог маршрута сканера (чип «Маршрут»).
 async function openWarpRouteDialog() {
   let ifaces = [];
@@ -4984,14 +5047,26 @@ async function renderWarpVPN() {
   const useBtn = (ep) => a && a.endpoint === ep
     ? '<span class="badge badge-up">активен</span>'
     : `<button class="btn btn-sm" data-warp-use="${esc(ep)}" type="button">Использовать</button>`;
+  const locCell = (h) => {
+    if (!h.colo && !h.loc) return '<span class="muted">—</span>';
+    return `${flagOf(h.loc)} <span class="mono">${esc(h.colo || "—")}</span>` +
+      (h.loc ? ` <span class="muted mono">· ${esc(h.loc)}</span>` : "");
+  };
   const hitsTable = (st.hits || []).length ? `
       <div class="table-wrap mt-14"><table>
-        <thead><tr><th>Эндпоинт</th><th>Отклик</th><th></th></tr></thead>
-        <tbody>${st.hits.map((h) => `
-          <tr>
-            <td class="mono">${esc(h.endpoint)}</td>
-            <td class="mono">${h.rtt_ms} мс</td>
-            <td>${useBtn(h.endpoint)}</td>
+        <thead><tr><th>Эндпоинт</th><th>Локация</th><th>Задержка</th><th></th></tr></thead>
+        <tbody>${st.hits.map((h, i) => `
+          <tr class="${i === 0 ? "top-hit" : ""}">
+            <td class="mono">${i === 0 ? '<span class="badge badge-up">TOP</span> ' : ""}${esc(h.endpoint)}
+              <button class="btn btn-icon" data-warp-copy="${esc(h.endpoint)}" type="button" title="Копировать" aria-label="Копировать адрес">⧉</button></td>
+            <td>${locCell(h)}</td>
+            <td class="mono" title="Рукопожатие: ${h.rtt_ms} мс">${h.ping_ms != null ? h.ping_ms + " мс" : h.rtt_ms + " мс"}</td>
+            <td class="row">
+              <a class="btn btn-sm" href="/api/warp/conf?endpoint=${encodeURIComponent(h.endpoint)}" download>.conf</a>
+              <button class="btn btn-sm" data-warp-create="${esc(h.endpoint)}" type="button">Создать</button>
+              <button class="btn btn-sm" data-warp-replace="${esc(h.endpoint)}" type="button">Подменить</button>
+              ${useBtn(h.endpoint)}
+            </td>
           </tr>`).join("")}</tbody>
       </table></div>` : "";
   const scanner = `
@@ -5016,6 +5091,22 @@ async function renderWarpVPN() {
             ${st.running ? "" : "disabled"}>Остановить</button>
         </div>
       </div>
+      <div class="row mt-14">
+        <label class="small muted">Исключить дата-центры
+          <input id="warp-excl" type="text" class="peer-search" placeholder="DME, LED… Enter"></label>
+        <label class="small muted">Страны выхода
+          <input id="warp-ctry" type="text" class="peer-search" placeholder="RU, DE… Enter"></label>
+        <label class="small muted">Макс. пинг, мс
+          <input id="warp-maxrtt" type="number" min="0" max="10000" class="peer-search input-sm"
+            value="${o.maxRtt}" title="0 — без ограничения"></label>
+        <label class="check"><input type="checkbox" id="warp-tg" ${o.probeTG ? "checked" : ""}>
+          Telegram в туннеле</label>
+        <label class="check"><input type="checkbox" id="warp-autopick" ${o.autopick ? "checked" : ""}>
+          Автоподбор обфускации</label>
+      </div>
+      ${(o.exclColos.length || o.countries.length)
+        ? `<div class="row mt-10">${warpChips("exclColos", o.exclColos, "дата-центры")} ${warpChips("countries", o.countries, "страны")}</div>`
+        : ""}
       ${st.running
         ? `<p class="muted">Проверено ${st.done} из ${st.total} · Найдено: <strong>${(st.hits || []).length}</strong>…</p>`
         : (st.done ? `<p class="muted">Проверено ${st.done} из ${st.total} · Найдено: <strong>${(st.hits || []).length}</strong></p>` : "")}
@@ -5054,12 +5145,18 @@ async function renderWarpVPN() {
   on("warp-scan", async () => {
     try {
       const q = warpScanOpts;
-      await api("/api/warp/scan", { method: "POST", body: {
+      const resp = await api("/api/warp/scan", { method: "POST", body: {
         protocol: q.protocol, profile: q.profile, domain: q.domain,
         jc: q.jc, jmin: q.jmin, jmax: q.jmax, max_hits: q.limit,
         ifname: q.iface || "",
+        max_rtt_ms: q.maxRtt || 0,
+        exclude_colos: q.exclColos,
+        allowed_countries: q.countries,
+        probe_tg: !!q.probeTG,
+        autopick: !!q.autopick,
       } });
-      toast("Скан запущен");
+      toast(resp && resp.findjunk && resp.findjunk.running
+        ? "Подбор обфускации запущен — затем скан" : "Скан запущен");
       render();
     } catch (err) {
       toast(err.message, "err");
@@ -5083,6 +5180,61 @@ async function renderWarpVPN() {
     });
   };
   opt("warp-limit", "limit", 1, 100);
+  opt("warp-maxrtt", "maxRtt", 0, 10000);
+  // Чипы фильтров: Enter добавляет, крестик убирает.
+  const addChip = (inputId, field) => {
+    const el = document.getElementById(inputId);
+    if (!el) return;
+    el.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const v = el.value.trim().toUpperCase();
+      if (v && !warpScanOpts[field].includes(v)) warpScanOpts[field].push(v);
+      el.value = "";
+      render();
+    });
+  };
+  addChip("warp-excl", "exclColos");
+  addChip("warp-ctry", "countries");
+  $$("[data-warp-chip]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const i = b.getAttribute("data-warp-chip").indexOf(":");
+      const field = b.getAttribute("data-warp-chip").slice(0, i);
+      const code = b.getAttribute("data-warp-chip").slice(i + 1);
+      warpScanOpts[field] = warpScanOpts[field].filter((c) => c !== code);
+      render();
+    });
+  });
+  const tgEl = document.getElementById("warp-tg");
+  if (tgEl) tgEl.addEventListener("change", () => { warpScanOpts.probeTG = tgEl.checked; });
+  const apEl = document.getElementById("warp-autopick");
+  if (apEl) apEl.addEventListener("change", () => { warpScanOpts.autopick = apEl.checked; });
+  // Копирование и действия со строками попаданий.
+  $$("[data-warp-copy]").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(b.getAttribute("data-warp-copy"));
+        toast("Адрес скопирован");
+      } catch (err) {
+        toast("Не удалось скопировать", "err");
+      }
+    });
+  });
+  $$("[data-warp-create]").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/warp/tunnel", {
+          method: "POST", body: { endpoint: b.getAttribute("data-warp-create") },
+        });
+        toast(`Туннель ${res.tunnel.id} создан — запустите его на странице VPN`);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
+  $$("[data-warp-replace]").forEach((b) => {
+    b.addEventListener("click", () => openWarpReplaceDialog(b.getAttribute("data-warp-replace")));
+  });
   on("warp-scan-stop", async () => {
     try {
       await api("/api/warp/scan/stop", { method: "POST", body: {} });

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"netmgr/internal/signature"
 	"netmgr/internal/vpn"
 )
 
@@ -54,19 +55,20 @@ var (
 // Account — учётная запись WARP. PrivateKey и Token не покидают сервер
 // (кроме скачивания .conf).
 type Account struct {
-	ID            string    `json:"id"`
-	Token         string    `json:"token"`
-	PrivateKey    string    `json:"private_key"`
-	PublicKey     string    `json:"public_key"`
-	PeerPublicKey string    `json:"peer_public_key"`
-	AddressV4     string    `json:"address_v4"`
-	AddressV6     string    `json:"address_v6,omitempty"`
-	ClientID      string    `json:"client_id,omitempty"`
-	AccountType   string    `json:"account_type,omitempty"`
-	WarpPlus      bool      `json:"warp_plus"`
-	Imported      bool      `json:"imported,omitempty"`
-	Endpoint      string    `json:"endpoint,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string       `json:"id"`
+	Token         string       `json:"token"`
+	PrivateKey    string       `json:"private_key"`
+	PublicKey     string       `json:"public_key"`
+	PeerPublicKey string       `json:"peer_public_key"`
+	AddressV4     string       `json:"address_v4"`
+	AddressV6     string       `json:"address_v6,omitempty"`
+	ClientID      string       `json:"client_id,omitempty"`
+	AccountType   string       `json:"account_type,omitempty"`
+	WarpPlus      bool         `json:"warp_plus"`
+	Imported      bool         `json:"imported,omitempty"`
+	Endpoint      string       `json:"endpoint,omitempty"`
+	Obfs          *AccountObfs `json:"obfs,omitempty"`
+	CreatedAt     time.Time    `json:"created_at"`
 }
 
 // SetAPIBases подменяет базовые URL API Cloudflare (для тестов других
@@ -285,7 +287,13 @@ func registerWithBase(ctx context.Context, client *http.Client, base string) (*A
 			r = patched
 		}
 	}
-	return accountFromRegResp(r, priv, pub)
+	acc, err := accountFromRegResp(r, priv, pub)
+	if err != nil {
+		return nil, err
+	}
+	// Конфиги клиентов должны содержать обфускацию.
+	acc.Obfs = DefaultObfs()
+	return acc, nil
 }
 
 func accountFromRegResp(r regResponse, priv, pub string) (*Account, error) {
@@ -406,7 +414,17 @@ func (a *Account) Conf() string {
 		addr += a.AddressV6
 	}
 	fmt.Fprintf(&b, "Address = %s\n", addr)
-	b.WriteString("DNS = 1.1.1.1\n\n[Peer]\n")
+	b.WriteString("DNS = 1.1.1.1\n")
+	if o := a.Obfs; o != nil {
+		fmt.Fprintf(&b, "Jc = %d\nJmin = %d\nJmax = %d\n",
+			o.Jc, o.Jmin, o.Jmax)
+		for i, sig := range []string{o.I1, o.I2, o.I3, o.I4, o.I5} {
+			if strings.TrimSpace(sig) != "" {
+				fmt.Fprintf(&b, "I%d = %s\n", i+1, sig)
+			}
+		}
+	}
+	b.WriteString("\n[Peer]\n")
 	fmt.Fprintf(&b, "PublicKey = %s\n", a.PeerPublicKey)
 	b.WriteString("AllowedIPs = 0.0.0.0/0, ::/0\n")
 	endpoint := a.Endpoint
@@ -434,6 +452,42 @@ func NormalizeEndpoint(raw string) string {
 		return ""
 	}
 	return net.JoinHostPort(strings.TrimSpace(host), port)
+}
+
+// AccountObfs — активные параметры обфускации: попадают в .conf
+// клиентов и в создаваемые туннели WARP (junk и сигнатура I1–I5;
+// S/H — штатные, как требует Cloudflare).
+type AccountObfs struct {
+	Jc      int    `json:"jc"`
+	Jmin    int    `json:"jmin"`
+	Jmax    int    `json:"jmax"`
+	Profile string `json:"profile,omitempty"`
+	Domain  string `json:"domain,omitempty"`
+	I1      string `json:"i1,omitempty"`
+	I2      string `json:"i2,omitempty"`
+	I3      string `json:"i3,omitempty"`
+	I4      string `json:"i4,omitempty"`
+	I5      string `json:"i5,omitempty"`
+}
+
+// obfsFrom — параметры обфускации из сгенерированной сигнатуры.
+func obfsFrom(res signature.Result, jc, jmin, jmax int) *AccountObfs {
+	return &AccountObfs{
+		Jc: jc, Jmin: jmin, Jmax: jmax,
+		Profile: res.Profile, Domain: res.Domain,
+		I1: res.Packets.I1, I2: res.Packets.I2, I3: res.Packets.I3,
+		I4: res.Packets.I4, I5: res.Packets.I5,
+	}
+}
+
+// DefaultObfs — параметры по умолчанию (профиль quic_initial):
+// без них конфиг клиента уходит без обфускации.
+func DefaultObfs() *AccountObfs {
+	res, err := signature.Generate("quic_initial")
+	if err != nil {
+		return &AccountObfs{Jc: 4, Jmin: 40, Jmax: 70, Profile: "quic_initial"}
+	}
+	return obfsFrom(res, 4, 40, 70)
 }
 
 // NormalizeAddress приводит IPv4-адрес туннеля к виду x.x.x.x/32

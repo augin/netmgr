@@ -32,7 +32,10 @@ func (s *Server) handleWarpScanStart(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "warp.scan.start",
 		"перебор эндпоинтов WARP")
-	writeJSON(w, http.StatusOK, map[string]any{"scan": s.warpScanner.State()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scan":     s.warpScanner.State(),
+		"findjunk": s.warpScanner.FindJunkState(),
+	})
 }
 
 // handleWarpScanGet — состояние скана.

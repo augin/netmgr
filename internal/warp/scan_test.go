@@ -49,56 +49,46 @@ func TestBuildCandidates(t *testing.T) {
 // TestScannerFindsResponder — сканер против UDP-ответчика на локальной
 // петле: попадание означает успешное рукопожатие.
 func TestScannerFindsResponder(t *testing.T) {
+	// Сервер отвечает на рукопожатие, пинг, trace и Telegram.
+	fw := newFakeWARP(t, true)
+	pc := fw.listen(t)
+	port := fw.port(pc)
+
 	_, clientKey := keypair(t)
-	_, serverKey := keypair(t)
-
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pc.Close()
-	port := pc.LocalAddr().(*net.UDPAddr).Port
-
-	// Ответчик: на initiation — валидный ответ.
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			n, addr, err := pc.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			resp, err := fakeRespond(serverKey, buf[:n])
-			if err != nil {
-				continue
-			}
-			_, _ = pc.WriteTo(resp, addr)
-		}
-	}()
-
 	acct := &Account{
 		PrivateKey:    base64.StdEncoding.EncodeToString(clientKey.Bytes()),
-		PeerPublicKey: base64.StdEncoding.EncodeToString(serverKey.PublicKey().Bytes()),
+		PeerPublicKey: base64.StdEncoding.EncodeToString(fw.priv.PublicKey().Bytes()),
+		AddressV4:     "172.16.0.2/32",
 	}
 	sc := NewScanner()
-	err = sc.Start(acct, ScanParams{
+	if err := sc.Start(acct, ScanParams{
 		Prefixes: []string{"127.0.0.1/32"}, Ports: []int{port},
 		MaxCandidates: 1, Concurrency: 1, TimeoutMs: 3000, PPS: 1000,
-	})
-	if err != nil {
+		ProbeTG: true,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		st := sc.State()
 		if !st.Running {
 			if len(st.Hits) != 1 {
 				t.Fatalf("попаданий: %d (обработано %d из %d)", len(st.Hits), st.Done, st.Total)
 			}
-			if st.Hits[0].Endpoint != net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) {
-				t.Errorf("эндпоинт: %s", st.Hits[0].Endpoint)
+			h := st.Hits[0]
+			if h.Endpoint != net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) {
+				t.Errorf("эндпоинт: %s", h.Endpoint)
 			}
-			if st.Hits[0].RTTMs < 0 || st.Hits[0].RTTMs > 3000 {
-				t.Errorf("RTT: %d мс", st.Hits[0].RTTMs)
+			// Локация — из trace Cloudflare (fake отвечает TEST/RU).
+			if h.Colo != "TEST" || h.Loc != "RU" {
+				t.Errorf("локация: colo=%q loc=%q", h.Colo, h.Loc)
+			}
+			if !h.TgOK {
+				t.Error("Telegram внутри туннеля не подтверждён")
+			}
+			// Попадание без пинга не бывает: пинг обязателен (evaluate).
+			if h.PingMs < 0 {
+				t.Errorf("пинг: %d", h.PingMs)
 			}
 			return
 		}
@@ -155,5 +145,28 @@ func TestScannerRejectsUnknownIface(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("скан с несуществующим интерфейсом разрешён")
+	}
+}
+
+// TestInsertSortedHit — попадания в таблице откликов: быстрый сверху.
+func TestInsertSortedHit(t *testing.T) {
+	var hits []ScanHit
+	insertSortedHit(&hits, ScanHit{Endpoint: "c:1", RTTMs: 50})
+	insertSortedHit(&hits, ScanHit{Endpoint: "a:1", RTTMs: 5})
+	insertSortedHit(&hits, ScanHit{Endpoint: "b:1", RTTMs: 20})
+	insertSortedHit(&hits, ScanHit{Endpoint: "d:1", RTTMs: 5}) // равный отклик
+	want := []string{"a:1", "d:1", "b:1", "c:1"}
+	if len(hits) != len(want) {
+		t.Fatalf("попаданий: %d", len(hits))
+	}
+	for i, w := range want {
+		if hits[i].Endpoint != w {
+			t.Errorf("позиция %d: %s, ожидался %s", i, hits[i].Endpoint, w)
+		}
+	}
+	for i := 1; i < len(hits); i++ {
+		if hits[i-1].RTTMs > hits[i].RTTMs {
+			t.Errorf("не по отклику: %d > %d", hits[i-1].RTTMs, hits[i].RTTMs)
+		}
 	}
 }

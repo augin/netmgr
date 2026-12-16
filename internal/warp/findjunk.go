@@ -161,7 +161,7 @@ func buildFJSample(prefixes []string, perSubnet int, ports []int) []endpoint {
 // probeSample проверяет выборку одним набором параметров и возвращает
 // число попаданий.
 func probeSample(ctx context.Context, sample []endpoint, id *hsIdentity,
-	pre probePre, ifname string) int {
+	opts probeOpts) int {
 	jobs := make(chan endpoint)
 	var mu sync.Mutex
 	hits := 0
@@ -178,8 +178,7 @@ func probeSample(ctx context.Context, sample []endpoint, id *hsIdentity,
 				if ctx.Err() != nil {
 					return
 				}
-				if _, err := probeOne(ctx, ep, id, pre, ifname,
-					fjTimeoutMs*time.Millisecond); err == nil {
+				if _, err := probeOne(ctx, ep, id, opts); err == nil {
 					mu.Lock()
 					hits++
 					mu.Unlock()
@@ -240,23 +239,30 @@ func (sc *Scanner) FindJunkStart(acct *Account, params FindJunkParams) error {
 		Running: true, Profile: p.Profile, Threshold: p.Threshold,
 		Attempts: []FJAttempt{}, Best: -1,
 	}
+	base := probeOpts{
+		ifname: p.Iface, timeout: fjTimeoutMs * time.Millisecond,
+		traceHost: innerTraceHost, traceIP: resolveTraceIP(),
+	}
+	base.src, _ = addr4(strings.SplitN(acct.AddressV4, "/", 2)[0])
 	ctx, cancel := context.WithCancel(context.Background())
 	sc.fjCancel = cancel
 	sc.fjMu.Unlock()
 
-	go sc.fjRun(ctx, id, p, sample)
+	go sc.fjRun(ctx, id, p, sample, base)
 	return nil
 }
 
 // fjRun — цикл попыток: генерация параметров, проверка выборки,
 // запись результата; остановка по порогу или отмене.
 func (sc *Scanner) fjRun(ctx context.Context, id *hsIdentity,
-	p FindJunkParams, sample []endpoint) {
+	p FindJunkParams, sample []endpoint, base probeOpts) {
 	defer func() {
 		sc.fjMu.Lock()
 		sc.fjState.Running = false
 		sc.fjCancel = nil
 		sc.fjMu.Unlock()
+		// Автоподбор: после подбора стартует отложенный скан.
+		sc.fjComplete()
 	}()
 
 	r := rand.New(rand.NewSource(time.Now().UnixNano()))
@@ -283,14 +289,15 @@ func (sc *Scanner) fjRun(ctx context.Context, id *hsIdentity,
 		if prof == "random" {
 			prof = signature.Profiles[r.Intn(len(signature.Profiles))]
 		}
-		opts := signature.GenerateOptions{}
+		domOpts := signature.GenerateOptions{}
 		if len(pool) > 0 {
-			opts.Domain = pool[(n-1)%len(pool)]
+			domOpts.Domain = pool[(n-1)%len(pool)]
 		}
-		pre := probePre{jc: jc, jmin: jmin, jmax: jmax}
+		opts := base
+		opts.pre = probePre{jc: jc, jmin: jmin, jmax: jmax}
 		domain := ""
 		if prof != "none" {
-			res, err := signature.GenerateWithOptions(prof, opts)
+			res, err := signature.GenerateWithOptions(prof, domOpts)
 			if err != nil {
 				sc.fjSetErr(err)
 				return
@@ -303,13 +310,13 @@ func (sc *Scanner) fjRun(ctx context.Context, id *hsIdentity,
 					return
 				}
 				if len(raw) > 0 {
-					pre.sig = append(pre.sig, raw)
+					opts.pre.sig = append(opts.pre.sig, raw)
 				}
 			}
 			domain = res.Domain
 		}
 
-		hits := probeSample(ctx, sample, id, pre, p.Iface)
+		hits := probeSample(ctx, sample, id, opts)
 		if ctx.Err() != nil {
 			break
 		}
@@ -364,4 +371,27 @@ func (sc *Scanner) FindJunkStop() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// fjComplete — запуск отложенного скана с лучшим набором параметров
+// после окончания автоподбора (тумблер «Автоподбор обфускации»).
+func (sc *Scanner) fjComplete() {
+	sc.pendingMu.Lock()
+	pending := sc.pending
+	sc.pending = nil
+	sc.pendingMu.Unlock()
+	if pending == nil {
+		return
+	}
+	fj := sc.FindJunkState()
+	if fj.Best >= 0 && fj.Best < len(fj.Attempts) {
+		best := fj.Attempts[fj.Best]
+		pending.params.Autopick = false
+		pending.params.Profile = best.Profile
+		pending.params.Domain = best.Domain
+		pending.params.Jc = best.Jc
+		pending.params.Jmin = best.Jmin
+		pending.params.Jmax = best.Jmax
+	}
+	_ = sc.Start(pending.acct, pending.params)
 }

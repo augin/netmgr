@@ -142,13 +142,21 @@ func newHSIdentity(privB64, peerB64, clientID string) (*hsIdentity, error) {
 	return id, nil
 }
 
-// hsSession — состояние рукопожатия с одним эндпоинтом.
+// hsSession — состояние рукопожатия с одним эндпоинтом; после
+// consumeResponse содержит ключи транспорта для внутренних пакетов.
 type hsSession struct {
 	id       *hsIdentity
 	ePriv    *ecdh.PrivateKey
 	ePub     []byte
 	c, h     []byte
 	localIdx uint32
+
+	// Транспорт (заполняется после успешного ответа).
+	established bool
+	remoteIdx   uint32
+	sendKey     []byte
+	recvKey     []byte
+	sendCtr     uint64
 }
 
 // createInitiation собирает 148-байтовое сообщение initiation
@@ -238,10 +246,44 @@ func (s *hsSession) consumeResponse(msg []byte) error {
 		return errors.New("тег ответа неверен")
 	}
 	h = h256(h, msg[44:60])
-	// ключи транспорта
+	// ключи транспорта: первый — наш на отправку, второй — на приём.
 	k = wgKDF(c, nil, 2)
 	s.c, s.h = c, h
+	s.sendKey, s.recvKey = k[0], k[1]
+	s.remoteIdx = binary.LittleEndian.Uint32(msg[4:8])
+	s.established = true
 	return nil
+}
+
+// sealTransport шифрует внутренний пакет в сообщение транспорта
+// WireGuard (тип 4): индекс пира, счётчик, AEAD. Резервные байты —
+// client_id учётной записи (как send_inner в c-core/warpscout).
+func (s *hsSession) sealTransport(plain []byte) []byte {
+	pad := (16 - len(plain)%16) % 16
+	padded := append(append([]byte{}, plain...), make([]byte, pad)...)
+	ct := aeadSeal(s.sendKey, s.sendCtr, padded, nil)
+	out := make([]byte, 16+len(ct))
+	out[0] = 4
+	copy(out[1:4], s.id.reserved[:])
+	binary.LittleEndian.PutUint32(out[4:], s.remoteIdx)
+	binary.LittleEndian.PutUint64(out[8:], s.sendCtr)
+	copy(out[16:], ct)
+	s.sendCtr++
+	return out
+}
+
+// openTransport расшифровывает сообщение транспорта (тип 4) во
+// внутренний IP-пакет.
+func (s *hsSession) openTransport(msg []byte) ([]byte, error) {
+	if len(msg) < 32 || msg[0] != 4 {
+		return nil, errors.New("не сообщение транспорта")
+	}
+	ctr := binary.LittleEndian.Uint64(msg[8:16])
+	plain, err := aeadOpen(s.recvKey, ctr, msg[16:], nil)
+	if err != nil || plain == nil {
+		return nil, errors.New("транспорт: тег неверен")
+	}
+	return plain, nil
 }
 
 // tai64nNow — метка времени TAI64N (12 байт) для initiation.

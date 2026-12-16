@@ -56,6 +56,13 @@ type AmneziaParams struct {
 	H2   uint32 `json:"h2"`
 	H3   uint32 `json:"h3"`
 	H4   uint32 `json:"h4"`
+	// Маскировочные пакеты I1–I5 (CPS-строки) — клиентская обфускация:
+	// туннели WARP шлют их перед рукопожатием.
+	I1 string `json:"i1,omitempty"`
+	I2 string `json:"i2,omitempty"`
+	I3 string `json:"i3,omitempty"`
+	I4 string `json:"i4,omitempty"`
+	I5 string `json:"i5,omitempty"`
 }
 
 // Tunnel — туннель WireGuard/AWG (секции [Interface] и [Peer]).
@@ -261,6 +268,16 @@ func parseInterfaceField(t *Tunnel, key, value string) {
 		t.ensureAmnezia().H3 = parseUint32(value)
 	case "h4":
 		t.ensureAmnezia().H4 = parseUint32(value)
+	case "i1":
+		t.ensureAmnezia().I1 = value
+	case "i2":
+		t.ensureAmnezia().I2 = value
+	case "i3":
+		t.ensureAmnezia().I3 = value
+	case "i4":
+		t.ensureAmnezia().I4 = value
+	case "i5":
+		t.ensureAmnezia().I5 = value
 	default:
 		t.Extra = append(t.Extra, KV{Key: key, Value: value})
 	}
@@ -322,6 +339,11 @@ func (t *Tunnel) Render() []byte {
 		writeKV(&b, "H2", strconv.FormatUint(uint64(a.H2), 10))
 		writeKV(&b, "H3", strconv.FormatUint(uint64(a.H3), 10))
 		writeKV(&b, "H4", strconv.FormatUint(uint64(a.H4), 10))
+		for i, sig := range []string{a.I1, a.I2, a.I3, a.I4, a.I5} {
+			if strings.TrimSpace(sig) != "" {
+				writeKV(&b, "I"+strconv.Itoa(i+1), sig)
+			}
+		}
 	}
 	for _, kv := range t.Extra {
 		writeKV(&b, kv.Key, kv.Value)

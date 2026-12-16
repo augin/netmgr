@@ -2,7 +2,6 @@ package warp
 
 import (
 	"encoding/base64"
-	"net"
 	"testing"
 	"time"
 )
@@ -11,34 +10,15 @@ import (
 // локальной петле: попытка с параметрами даёт попадание, состояние
 // заполняется, остановка по порогу работает.
 func TestFindJunkLoopback(t *testing.T) {
+	fw := newFakeWARP(t, false)
+	pc := fw.listen(t)
+	port := fw.port(pc)
+
 	_, clientKey := keypair(t)
-	_, serverKey := keypair(t)
-
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pc.Close()
-	port := pc.LocalAddr().(*net.UDPAddr).Port
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			n, addr, err := pc.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			// Мусор и сигнатуры пропускаем, отвечаем на initiation.
-			resp, err := fakeRespond(serverKey, buf[:n])
-			if err != nil {
-				continue
-			}
-			_, _ = pc.WriteTo(resp, addr)
-		}
-	}()
-
 	acct := &Account{
 		PrivateKey:    base64.StdEncoding.EncodeToString(clientKey.Bytes()),
-		PeerPublicKey: base64.StdEncoding.EncodeToString(serverKey.PublicKey().Bytes()),
+		PeerPublicKey: base64.StdEncoding.EncodeToString(fw.priv.PublicKey().Bytes()),
+		AddressV4:     "172.16.0.2/32",
 	}
 	sc := NewScanner()
 	if err := sc.FindJunkStart(acct, FindJunkParams{

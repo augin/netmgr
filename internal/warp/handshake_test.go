@@ -165,9 +165,9 @@ func TestX25519Vectors(t *testing.T) {
 // fakeRespond — ответчик рукопожатия (порт tools/wgcheck responder):
 // принимает initiation и собирает валидный ответ. В тестах заменяет
 // настоящий сервер WARP.
-func fakeRespond(serverPriv *ecdh.PrivateKey, pkt []byte) ([]byte, error) {
+func fakeHandshake(serverPriv *ecdh.PrivateKey, pkt []byte) ([]byte, []byte, []byte, error) {
 	if len(pkt) != wgInitLen || pkt[0] != wgMsgInit {
-		return nil, errors.New("не initiation")
+		return nil, nil, nil, errors.New("не initiation")
 	}
 	pub := serverPriv.PublicKey().Bytes()
 	// mac1 — как у инициатора, но ключ выводится из публичного ключа сервера.
@@ -175,14 +175,14 @@ func fakeRespond(serverPriv *ecdh.PrivateKey, pkt []byte) ([]byte, error) {
 	mac, _ := blake2s.New128(mac1Key)
 	mac.Write(pkt[:116])
 	if !hmac.Equal(mac.Sum(nil), pkt[116:132]) {
-		return nil, errors.New("mac1 не совпал")
+		return nil, nil, nil, errors.New("mac1 не совпал")
 	}
 	c := h256([]byte(wgConstruction))
 	h := h256(c, []byte(wgIdentifier))
 	h = h256(h, pub)
 	eI, err := ecdh.X25519().NewPublicKey(pkt[8:40])
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	k := wgKDF(c, pkt[8:40], 1)
 	c = k[0]
@@ -190,31 +190,31 @@ func fakeRespond(serverPriv *ecdh.PrivateKey, pkt []byte) ([]byte, error) {
 	// es
 	dh, err := serverPriv.ECDH(eI)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	k = wgKDF(c, dh, 2)
 	c = k[0]
 	sI, err := aeadOpen(k[1], 0, pkt[40:88], h)
 	if err != nil {
-		return nil, errors.New("статический ключ не расшифровался")
+		return nil, nil, nil, errors.New("статический ключ не расшифровался")
 	}
 	h = h256(h, pkt[40:88])
 	// ss
 	dh, err = serverPriv.ECDH(mustPeer(sI))
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	k = wgKDF(c, dh, 2)
 	c = k[0]
 	if _, err := aeadOpen(k[1], 0, pkt[88:116], h); err != nil {
-		return nil, errors.New("метка времени не расшифровалась")
+		return nil, nil, nil, errors.New("метка времени не расшифровалась")
 	}
 	h = h256(h, pkt[88:116])
 
 	// Ответ.
 	eRpriv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	eR := eRpriv.PublicKey().Bytes()
 	resp := make([]byte, wgRespLen)
@@ -227,13 +227,13 @@ func fakeRespond(serverPriv *ecdh.PrivateKey, pkt []byte) ([]byte, error) {
 	h = h256(h, eR)
 	dh, err = eRpriv.ECDH(eI) // ee
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	k = wgKDF(c, dh, 1)
 	c = k[0]
 	dh, err = eRpriv.ECDH(mustPeer(sI)) // se
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	k = wgKDF(c, dh, 1)
 	c = k[0]
@@ -241,7 +241,15 @@ func fakeRespond(serverPriv *ecdh.PrivateKey, pkt []byte) ([]byte, error) {
 	c = k[0]
 	h = h256(h, k[1])
 	copy(resp[44:60], aeadSeal(k[2], 0, nil, h))
-	return resp, nil
+	// Ключи транспорта: сервер шлёт tk[1], принимает tk[0].
+	tk := wgKDF(c, nil, 2)
+	return resp, tk[1], tk[0], nil
+}
+
+// fakeRespond — совместимость для тестов рукопожатия: только ответ.
+func fakeRespond(serverPriv *ecdh.PrivateKey, pkt []byte) ([]byte, error) {
+	resp, _, _, err := fakeHandshake(serverPriv, pkt)
+	return resp, err
 }
 
 func mustPeer(raw []byte) *ecdh.PublicKey {

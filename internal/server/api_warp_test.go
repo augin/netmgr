@@ -108,3 +108,57 @@ func TestWarpImportViaAPI(t *testing.T) {
 		t.Errorf("endpoint: %v", acct["endpoint"])
 	}
 }
+
+// TestWarpTunnelAndConf — туннель WARP создаётся с обфускацией
+// (junk + I1–I5, заголовки штатные), конфиг содержит параметры
+// обфускации и поддерживает endpoint узла.
+func TestWarpTunnelAndConf(t *testing.T) {
+	e := newTestEnv(t)
+	warp.FilePath = filepath.Join(e.dir, "warp.json")
+	t.Cleanup(func() { warp.FilePath = "/var/lib/netmgr/warp.json" })
+	mockWarpAPI(t)
+
+	// Регистрация даёт обфускацию по умолчанию.
+	if status, out := e.do("POST", "/api/warp/account", map[string]any{}); status != http.StatusOK {
+		t.Fatalf("регистрация: %d %v", status, out)
+	}
+
+	// Туннель: awg (обфускация есть), endpoint узла, штатные заголовки.
+	status, out := e.do("POST", "/api/warp/tunnel",
+		map[string]any{"endpoint": "188.114.96.8:2408"})
+	if status != http.StatusOK {
+		t.Fatalf("туннель: %d %v", status, out)
+	}
+	if out["kind"] != "awg" {
+		t.Errorf("вид туннеля: %v, ожидался awg", out["kind"])
+	}
+	tun := out["tunnel"].(map[string]any)
+	if tun["id"] != "warp0" {
+		t.Errorf("имя туннеля: %v", tun["id"])
+	}
+	peers := tun["peers"].([]any)
+	peer := peers[0].(map[string]any)
+	if peer["endpoint"] != "188.114.96.8:2408" {
+		t.Errorf("endpoint пира: %v", peer["endpoint"])
+	}
+	amn := tun["amnezia"].(map[string]any)
+	if amn["jc"].(float64) < 1 {
+		t.Errorf("Jc не задан: %v", amn["jc"])
+	}
+	if amn["h1"].(float64) != 1 || amn["h4"].(float64) != 4 {
+		t.Errorf("заголовки должны быть штатными: H1=%v H4=%v", amn["h1"], amn["h4"])
+	}
+	if s, _ := amn["i1"].(string); s == "" {
+		t.Errorf("сигнатура I1 не попала в туннель: %v", amn)
+	}
+
+	// Конфиг клиента: обфускация и свой endpoint.
+	_, body := e.raw("GET", "/api/warp/conf?endpoint=1.2.3.4:500", nil, false)
+	conf := string(body)
+	for _, want := range []string{"Jc = ", "Jmin = ", "Jmax = ", "I1 = ",
+		"Endpoint = 1.2.3.4:500"} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("нет %q в конфиге:\n%s", want, conf)
+		}
+	}
+}

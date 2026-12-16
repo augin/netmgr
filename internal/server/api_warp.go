@@ -111,6 +111,17 @@ func (s *Server) handleWarpConf(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "учётная запись WARP не зарегистрирована")
 		return
 	}
+	// ?endpoint= — конфиг для конкретного узла (кнопка в таблице).
+	if q := strings.TrimSpace(r.URL.Query().Get("endpoint")); q != "" {
+		norm := warp.NormalizeEndpoint(q)
+		if norm == "" {
+			writeError(w, http.StatusBadRequest, "некорректный endpoint")
+			return
+		}
+		cp := *a
+		cp.Endpoint = norm
+		a = &cp
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="warp.conf"`)
 	w.Header().Set("X-Content-Type-Options", "nosniff")

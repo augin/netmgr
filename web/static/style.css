@@ -1017,3 +1017,6 @@ th.sortable:hover { color: var(--accent); }
 .fj-row.best { border-color: var(--ok); }
 .fj-row.selected { background: var(--ok-soft); border-color: var(--ok); }
 .fj-row .badge { margin-left: auto; }
+
+/* ---------- таблица попаданий сканера ---------- */
+.top-hit td { background: var(--ok-soft); }

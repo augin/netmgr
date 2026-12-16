@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,6 +60,12 @@ type ScanParams struct {
 	// Ifname — интерфейс выхода сканера (SO_BINDTODEVICE, как
 	// ifname в c-core/warpscout); пусто — маршрут по умолчанию.
 	Iface string `json:"ifname,omitempty"`
+	// Отбор попаданий (evaluate в c-core): пинг, дата-центры, страны.
+	MaxRttMs         int      `json:"max_rtt_ms,omitempty"`
+	ExcludeColos     []string `json:"exclude_colos,omitempty"`
+	AllowedCountries []string `json:"allowed_countries,omitempty"`
+	ProbeTG          bool     `json:"probe_tg,omitempty"` // Telegram внутри туннеля
+	Autopick         bool     `json:"autopick,omitempty"` // подбор обфускации перед сканом
 }
 
 func (p ScanParams) withDefaults() ScanParams {
@@ -116,10 +123,15 @@ type ScanAWGInfo struct {
 	SigBytes int    `json:"sig_bytes,omitempty"` // суммарный размер I1–I5
 }
 
-// ScanHit — рабочий эндпоинт.
+// ScanHit — рабочий эндпоинт: отклик рукопожатия, пинг через туннель
+// и локация из trace Cloudflare.
 type ScanHit struct {
 	Endpoint string `json:"endpoint"`
-	RTTMs    int64  `json:"rtt_ms"`
+	RTTMs    int64  `json:"rtt_ms"` // рукопожатие
+	PingMs   int64  `json:"ping_ms,omitempty"`
+	Colo     string `json:"colo,omitempty"` // FRA, MOW…
+	Loc      string `json:"loc,omitempty"`  // страна: RU, DE…
+	TgOK     bool   `json:"tg_ok,omitempty"`
 }
 
 // ScanState — состояние скана для API.
@@ -272,25 +284,49 @@ func dialProbe(ep endpoint, ifname string) (net.Conn, error) {
 	return d.Dial("udp4", ep.String())
 }
 
-// probeOne — рукопожатие с одним эндпоинтом: отправка пакетов
-// обфускации и initiation, повтор в половине таймаута, ожидание
-// валидного ответа. Возвращает RTT последней отправки
-// (как handshake_ms в c-core).
-func probeOne(ctx context.Context, ep endpoint, id *hsIdentity, pre probePre, ifname string, timeout time.Duration) (time.Duration, error) {
+// probeOpts — параметры одной пробы: обфускация, интерфейс, таймауты
+// и проверки внутри туннеля.
+type probeOpts struct {
+	pre       probePre
+	ifname    string
+	timeout   time.Duration // рукопожатие и пинг
+	src       [4]byte       // адрес туннеля
+	traceIP   [4]byte
+	traceHost string
+	tg        bool // проверять Telegram внутри туннеля
+}
+
+// probeResult — результат пробы: отклик рукопожатия, пинг через
+// туннель и локация из API Cloudflare (trace).
+type probeResult struct {
+	HandshakeMs int64
+	PingMs      int64
+	Colo        string
+	Loc         string
+	TgOK        bool
+	TraceOK     bool
+}
+
+// probeOne — рукопожатие с одним эндпоинтом и проверки внутри туннеля
+// (пинг обязателен — как evaluate в c-core).
+func probeOne(ctx context.Context, ep endpoint, id *hsIdentity, opts probeOpts) (probeResult, error) {
+	var res probeResult
 	idx := randUint32()
 	sess, msg, err := id.createInitiation(idx)
 	if err != nil {
-		return 0, err
+		return res, err
 	}
-	return probeOneMsg(ctx, ep, sess, msg, pre, ifname, timeout)
+	return probeOneMsg(ctx, ep, sess, msg, opts)
 }
 
 // probeOneMsg — проба уже собранной initiation (общая для probeOne).
-func probeOneMsg(ctx context.Context, ep endpoint, sess *hsSession, msg []byte, pre probePre, ifname string, timeout time.Duration) (time.Duration, error) {
+func probeOneMsg(ctx context.Context, ep endpoint, sess *hsSession, msg []byte, opts probeOpts) (probeResult, error) {
+	var res probeResult
+	pre, ifname, timeout := opts.pre, opts.ifname, opts.timeout
 	idx := sess.localIdx
 	conn, err := dialProbe(ep, ifname)
 	if err != nil {
-		return 0, err
+		return res, err
 	}
 	defer conn.Close()
 	// Остановка скана закрывает соединение и прерывает ожидание.
@@ -314,16 +350,16 @@ func probeOneMsg(ctx context.Context, ep endpoint, sess *hsSession, msg []byte, 
 		return err
 	}
 	if err := sendAll(); err != nil {
-		return 0, err
+		return res, err
 	}
 	window := timeout / 2
 	buf := make([]byte, 2048)
 	for {
 		if time.Now().After(deadline) {
-			return 0, errors.New("нет ответа рукопожатия")
+			return res, errors.New("нет ответа рукопожатия")
 		}
 		if err := conn.SetReadDeadline(time.Now().Add(window)); err != nil {
-			return 0, err
+			return res, err
 		}
 		n, err := conn.Read(buf)
 		if err != nil {
@@ -331,7 +367,7 @@ func probeOneMsg(ctx context.Context, ep endpoint, sess *hsSession, msg []byte, 
 			window = time.Until(deadline)
 			sent = time.Now()
 			if err := sendAll(); err != nil {
-				return 0, err
+				return res, err
 			}
 			continue
 		}
@@ -340,9 +376,69 @@ func probeOneMsg(ctx context.Context, ep endpoint, sess *hsSession, msg []byte, 
 			continue // чужой или неполный пакет
 		}
 		if err := sess.consumeResponse(buf[:n]); err == nil {
-			return time.Since(sent), nil
+			res.HandshakeMs = time.Since(sent).Milliseconds()
+			break
 		}
 	}
+	// Проверки внутри туннеля: пинг обязателен, trace и Telegram —
+	// по возможности (локация берётся из API Cloudflare).
+	inner, err := innerProbes(ctx, sess, conn, opts.src, opts, buf)
+	if err != nil {
+		return res, err
+	}
+	res.PingMs = inner.PingMs
+	res.Colo = inner.Colo
+	res.Loc = inner.Loc
+	res.TgOK = inner.TgOK
+	res.TraceOK = inner.TraceOK
+	return res, nil
+}
+
+// hitLatency — задержка строки: пинг через туннель, иначе рукопожатие.
+func hitLatency(h ScanHit) int64 {
+	if h.PingMs > 0 {
+		return h.PingMs
+	}
+	return h.RTTMs
+}
+
+// passFilters — отбор попаданий (evaluate в c-core): пинг в пределах
+// порога, исключённые дата-центры, разрешённые страны.
+func passFilters(p ScanParams, r probeResult) bool {
+	if p.MaxRttMs > 0 && r.PingMs > int64(p.MaxRttMs) {
+		return false
+	}
+	if len(p.ExcludeColos) > 0 && codeIn(p.ExcludeColos, r.Colo) {
+		return false
+	}
+	if len(p.AllowedCountries) > 0 && !codeIn(p.AllowedCountries, r.Loc) {
+		return false
+	}
+	return true
+}
+
+// codeIn — код (FRA, RU…) есть в списке (без учёта регистра).
+func codeIn(list []string, v string) bool {
+	if v == "" {
+		return false
+	}
+	for _, c := range list {
+		if strings.EqualFold(strings.TrimSpace(c), v) {
+			return true
+		}
+	}
+	return false
+}
+
+// insertSortedHit вставляет попадание в список по задержке —
+// быстрый эндпоинт всегда выше медленного.
+func insertSortedHit(hits *[]ScanHit, h ScanHit) {
+	i := sort.Search(len(*hits), func(i int) bool {
+		return hitLatency((*hits)[i]) > hitLatency(h)
+	})
+	*hits = append(*hits, ScanHit{})
+	copy((*hits)[i+1:], (*hits)[i:])
+	(*hits)[i] = h
 }
 
 // Scanner — асинхронный сканер: состояние под мьютексом, остановка
@@ -356,6 +452,21 @@ type Scanner struct {
 	fjMu     sync.Mutex
 	fjState  FJState
 	fjCancel context.CancelFunc
+
+	// pending — скан, ожидающий окончания автоподбора обфускации.
+	pendingMu sync.Mutex
+	pending   *pendingScan
+
+	// OnObfs — вызывается, когда скан обновил обфускацию аккаунта
+	// (сервер сохраняет файл; в тестах не задаётся).
+	OnObfs func(*Account)
+}
+
+// pendingScan — отложенный скан: стартует после find-junk с лучшим
+// набором параметров.
+type pendingScan struct {
+	acct   *Account
+	params ScanParams
 }
 
 // NewScanner создаёт остановленный сканер.
@@ -373,6 +484,28 @@ func (sc *Scanner) Start(acct *Account, params ScanParams) error {
 		return err
 	}
 	p := params.withDefaults()
+
+	// Автоподбор обфускации: сначала find-junk, затем автоматически
+	// скан с лучшим набором (как тумблер в awg-manager).
+	if p.Autopick && p.Protocol == "awg" {
+		sc.pendingMu.Lock()
+		if sc.pending != nil {
+			sc.pendingMu.Unlock()
+			return errors.New("подбор обфускации уже запущен")
+		}
+		sc.pending = &pendingScan{acct: acct, params: p}
+		sc.pendingMu.Unlock()
+		if err := sc.FindJunkStart(acct, FindJunkParams{
+			Profile: "random", Attempts: fjDefaultAttempts,
+			Threshold: fjDefaultThreshold, Iface: p.Iface,
+		}); err != nil {
+			sc.pendingMu.Lock()
+			sc.pending = nil
+			sc.pendingMu.Unlock()
+			return err
+		}
+		return nil
+	}
 
 	// Пакеты обфускации — логика awg-manager: сигнатура I1–I5
 	// генерируется из профиля, junk — Jc пакетов случайного размера.
@@ -405,6 +538,12 @@ func (sc *Scanner) Start(acct *Account, params ScanParams) error {
 			}
 			awgInfo.Profile = prof
 			awgInfo.Domain = res.Domain
+			// Обфускация скана становится активной для конфигов
+			// клиентов; сохранение — хуком OnObfs.
+			acct.Obfs = obfsFrom(res, p.Jc, p.Jmin, p.Jmax)
+			if sc.OnObfs != nil {
+				sc.OnObfs(acct)
+			}
 		}
 	}
 	prefixes := p.Prefixes
@@ -425,6 +564,12 @@ func (sc *Scanner) Start(acct *Account, params ScanParams) error {
 		return errors.New("нет кандидатов: проверьте префиксы и порты")
 	}
 	timeout := time.Duration(p.TimeoutMs) * time.Millisecond
+	opts := probeOpts{
+		pre: pre, ifname: p.Iface, timeout: timeout,
+		traceHost: innerTraceHost, traceIP: resolveTraceIP(),
+		tg: p.ProbeTG,
+	}
+	opts.src, _ = addr4(strings.SplitN(acct.AddressV4, "/", 2)[0])
 
 	sc.mu.Lock()
 	if sc.state.Running {
@@ -458,12 +603,15 @@ func (sc *Scanner) Start(acct *Account, params ScanParams) error {
 					return
 				case <-tick.C:
 				}
-				rtt, err := probeOne(ctx, ep, id, pre, p.Iface, timeout)
+				res, err := probeOne(ctx, ep, id, opts)
 				sc.mu.Lock()
 				sc.state.Done++
-				if err == nil {
-					sc.state.Hits = append(sc.state.Hits,
-						ScanHit{Endpoint: ep.String(), RTTMs: rtt.Milliseconds()})
+				if err == nil && passFilters(p, res) {
+					insertSortedHit(&sc.state.Hits, ScanHit{
+						Endpoint: ep.String(),
+						RTTMs:    res.HandshakeMs, PingMs: res.PingMs,
+						Colo: res.Colo, Loc: res.Loc, TgOK: res.TgOK,
+					})
 				}
 				stop := len(sc.state.Hits) >= p.MaxHits
 				sc.mu.Unlock()
