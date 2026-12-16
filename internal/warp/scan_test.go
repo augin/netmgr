@@ -138,3 +138,22 @@ func TestScannerRequiresAccount(t *testing.T) {
 	}
 	sc.Stop()
 }
+
+// TestScannerRejectsUnknownIface — несуществующий интерфейс выхода
+// сканер не запускает.
+func TestScannerRejectsUnknownIface(t *testing.T) {
+	_, clientKey := keypair(t)
+	_, serverKey := keypair(t)
+	acct := &Account{
+		PrivateKey:    base64.StdEncoding.EncodeToString(clientKey.Bytes()),
+		PeerPublicKey: base64.StdEncoding.EncodeToString(serverKey.PublicKey().Bytes()),
+	}
+	sc := NewScanner()
+	err := sc.Start(acct, ScanParams{
+		Iface: "e2e-no-such-if", Prefixes: []string{"192.0.2.0/32"},
+		Ports: []int{1}, MaxCandidates: 1,
+	})
+	if err == nil {
+		t.Fatal("скан с несуществующим интерфейсом разрешён")
+	}
+}

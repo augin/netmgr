@@ -986,3 +986,19 @@ th.sortable:hover { color: var(--accent); }
 }
 .check-row input:focus { outline: none; border-color: var(--accent); }
 .check-result { margin-top: 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* ---------- вкладка WARP: верхняя панель с чипами ---------- */
+.warp-topbar {
+  display: flex; align-items: center; gap: 10px;
+  flex-wrap: wrap; margin-bottom: 16px;
+}
+.warp-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 7px 13px; border: 1px solid var(--border-strong);
+  border-radius: 999px; background: var(--card); color: var(--text);
+  font-size: 13px; cursor: pointer; font-family: inherit;
+}
+.warp-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
+.warp-chip svg { width: 14px; height: 14px; color: var(--accent); flex: none; }
+.warp-chip strong { font-weight: 650; }
+.warp-chip .mono { font-size: 12.5px; }

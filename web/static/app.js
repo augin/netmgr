@@ -4461,7 +4461,7 @@ let warpScanTimer = null;
 // Настройки скана (обфускация): сохраняются между перерисовками.
 const warpScanOpts = {
   protocol: "awg", profile: "quic_initial", domain: "",
-  jc: 4, jmin: 40, jmax: 70, limit: 10,
+  jc: 4, jmin: 40, jmax: 70, limit: 10, iface: "",
 };
 
 // Профили сигнатур I1–I5 (как в awg-manager).
@@ -4469,6 +4469,147 @@ const WARP_PROFILES = [
   ["quic_initial", "QUIC Initial"], ["stun", "STUN"], ["dns", "DNS"],
   ["dtls", "DTLS"], ["sip", "SIP"], ["none", "без сигнатуры"],
 ];
+
+// Действия с учётной записью — их выполняют карточка и чип сверху.
+function warpRegisterAccount() {
+  api("/api/warp/account", { method: "POST", body: {} })
+    .then(() => { toast("Учётная запись зарегистрирована"); render(); })
+    .catch((err) => toast(err.message, "err"));
+}
+
+function warpDownloadConf() {
+  const link = document.createElement("a");
+  link.href = "/api/warp/conf";
+  link.download = "warp.conf";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function warpReregister() {
+  confirmDialog("Перерегистрация WARP",
+    "Текущая учётная запись будет заменена — существующие клиенты перестанут работать до выдачи нового конфига. Продолжить?",
+    () => warpRegisterAccount());
+}
+
+function warpDeleteAccount() {
+  confirmDialog("Удаление учётной записи WARP",
+    "Учётная запись будет удалена, конфигурации клиентов перестанут работать. Продолжить?",
+    async () => {
+      try {
+        await api("/api/warp/account", { method: "DELETE" });
+        toast("Учётная запись удалена");
+        render();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+}
+
+// Метка интерфейса выхода для чипа «Маршрут»: «WAN · ens224».
+function warpIfaceLabel(name) {
+  if (!name) return "Авто";
+  const list = state.warpIfaces || [];
+  const i = list.find((x) => x.name === name);
+  return i && i.label ? `${i.label} · ${name}` : name;
+}
+
+// Одноразовая подгрузка списка интерфейсов для чипа маршрута.
+function loadWarpIfaces() {
+  if (state.warpIfaces !== undefined) return;
+  state.warpIfaces = [];
+  api("/api/interfaces").then((d) => {
+    state.warpIfaces = d.interfaces || [];
+    if (state.vpnTab === "warp" && location.hash === "#/vpn") render();
+  }).catch(() => { /* список доподтянется при открытии диалога */ });
+}
+
+// Диалог учётной записи (чип «WARP Free · адрес»).
+function openWarpAccountDialog(a) {
+  const body = a ? el(`<div>
+      <div class="kv">
+        <div class="kv-row"><span class="k">Адрес клиента</span><span class="v mono">${esc(a.address_v4 || "—")}${a.address_v6 ? ", " + esc(a.address_v6) : ""}</span></div>
+        <div class="kv-row"><span class="k">Тариф</span><span class="v">${a.warp_plus ? "WARP+" : "Бесплатный"}</span></div>
+        <div class="kv-row"><span class="k">Endpoint</span><span class="v mono">${esc(a.endpoint || "engage.cloudflareclient.com:2408")}</span></div>
+        <div class="kv-row"><span class="k">Создана</span><span class="v">${new Date(a.created_at).toLocaleString("ru-RU")}</span></div>
+      </div></div>`)
+    : el('<div class="alert alert-warn">Учётная запись не зарегистрирована.</div>');
+  const btns = a ? [
+    { label: "Скачать .conf", primary: true, onClick: () => { closeModal(); warpDownloadConf(); } },
+    { label: "Перерегистрировать", onClick: () => { closeModal(); warpReregister(); } },
+    { label: "Удалить", danger: true, onClick: () => { closeModal(); warpDeleteAccount(); } },
+  ] : [
+    { label: "Зарегистрировать", primary: true, onClick: () => { closeModal(); warpRegisterAccount(); } },
+    { label: "Импорт…", onClick: () => { closeModal(); openWarpImport(); } },
+  ];
+  openModal("Учётная запись WARP", body, btns);
+}
+
+// Диалог параметров обфускации (чип «AWG: …»).
+function openWarpObfsDialog() {
+  const o = warpScanOpts;
+  const body = el(`<div class="form-grid">
+    ${sel("wobs-prof", "Профиль сигнатуры", o.profile, WARP_PROFILES)}
+    ${fld("wobs-dom", "Домен (пусто — авто)", o.domain, { help: "Домен, вшитый в пакеты I1–I5" })}
+    ${fld("wobs-jc", "Jc — junk-пакетов", String(o.jc), { type: "number" })}
+    ${fld("wobs-jmin", "Jmin — мин. размер, байт", String(o.jmin), { type: "number" })}
+    ${fld("wobs-jmax", "Jmax — макс. размер, байт", String(o.jmax), { type: "number" })}
+  </div>`);
+  openModal("Параметры обфускации рукопожатия AmneziaWG", body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Сохранить",
+      primary: true,
+      onClick: (root) => {
+        const get = (id) => parseInt($(`#${id}`, root).value, 10);
+        const jc = get("wobs-jc"), jmin = get("wobs-jmin"), jmax = get("wobs-jmax");
+        if (!(jc >= 1 && jc <= 255)) { toast("Jc: 1–255", "err"); return; }
+        if (!(jmin >= 1 && jmin <= 1280) || !(jmax >= 1 && jmax <= 1280)) {
+          toast("Jmin/Jmax: 1–1280", "err"); return;
+        }
+        if (jmax < jmin) { toast("Jmax не может быть меньше Jmin", "err"); return; }
+        warpScanOpts.profile = $("#wobs-prof", root).value;
+        warpScanOpts.domain = $("#wobs-dom", root).value.trim();
+        warpScanOpts.jc = jc;
+        warpScanOpts.jmin = jmin;
+        warpScanOpts.jmax = jmax;
+        closeModal();
+        toast("Обфускация сохранена — применится при следующем скане");
+        render();
+      },
+    },
+  ]);
+}
+
+// Диалог маршрута сканера (чип «Маршрут»).
+async function openWarpRouteDialog() {
+  let ifaces = [];
+  try {
+    const d = await api("/api/interfaces");
+    ifaces = (d.interfaces || []).filter((i) => i.name && i.up !== false);
+    state.warpIfaces = d.interfaces || [];
+  } catch (err) {
+    toast(err.message, "err");
+    return;
+  }
+  const opts = [["", "Авто — основной маршрут"]].concat(
+    ifaces.map((i) => [i.name, i.label ? `${i.label} · ${i.name}` : i.name]));
+  const body = el(`<div>${sel("wroute-iface", "Интерфейс выхода сканера",
+    warpScanOpts.iface || "", opts,
+    { help: "Проба пойдёт через выбранный интерфейс (SO_BINDTODEVICE)" })}</div>`);
+  openModal("Маршрут сканера", body, [
+    { label: "Отмена", onClick: closeModal },
+    {
+      label: "Сохранить",
+      primary: true,
+      onClick: (root) => {
+        warpScanOpts.iface = $("#wroute-iface", root).value;
+        closeModal();
+        render();
+      },
+    },
+  ]);
+}
 
 // Импорт готовой конфигурации WARP (из приложения 1.1.1.1).
 function openWarpImport() {
@@ -4511,6 +4652,37 @@ async function renderWarpVPN() {
   }
   const a = data.account;
   const st = (scanData && scanData.scan) || { hits: [] };
+  const o = warpScanOpts;
+  loadWarpIfaces();
+
+  // Верхняя панель: учётная запись, обфускация, маршрут сканера —
+  // три чипа, как в awg-manager.
+  const obfsChipText = o.protocol === "wg"
+    ? '<span class="muted">WireGuard</span><strong>без обфускации</strong>'
+    : `<span class="muted">AWG:</span><strong class="mono">${esc(o.profile)}</strong>` +
+      (o.domain || (st.awg && st.awg.domain)
+        ? `<span class="muted mono">· ${esc(o.domain || st.awg.domain)}</span>` : "") +
+      `<span class="muted mono">· Jc ${o.jc} · ${o.jmin}–${o.jmax}</span>`;
+  const topbar = `
+    <div class="warp-topbar">
+      <button class="warp-chip" id="warp-chip-acct" type="button" title="Учётная запись WARP">
+        <span class="dot ${a ? "dot-ok" : ""}"></span>
+        <strong>${a ? (a.warp_plus ? "WARP+" : "WARP Free") : "Нет аккаунта"}</strong>
+        ${a ? `<span class="muted">·</span><span class="mono muted">${esc((a.address_v4 || "").split("/")[0])}</span>` : ""}
+        <span class="muted">▾</span>
+      </button>
+      <button class="warp-chip" id="warp-chip-obfs" type="button" title="Параметры обфускации рукопожатия AmneziaWG">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>
+        ${obfsChipText}
+        <span class="muted">▾</span>
+      </button>
+      <span class="grow"></span>
+      <button class="warp-chip" id="warp-chip-route" type="button" title="Маршрут сканера">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
+        <span class="muted">Маршрут:</span><strong class="mono">${esc(warpIfaceLabel(o.iface))}</strong>
+        <span class="muted">▾</span>
+      </button>
+    </div>`;
   const card = a ? `
     <div class="panel">
       <div class="panel-head">
@@ -4557,40 +4729,12 @@ async function renderWarpVPN() {
             <td>${useBtn(h.endpoint)}</td>
           </tr>`).join("")}</tbody>
       </table></div>` : "";
-  // Чип активной обфускации — что реально шлётся в эфир.
-  const obfsChip = !st.awg ? "" : st.awg.protocol === "wg"
-    ? '<span class="badge badge-accent">WireGuard · без обфускации</span>'
-    : `<span class="badge badge-accent">AWG: ${esc(st.awg.profile || "без сигнатуры")}` +
-      `${st.awg.domain ? " · " + esc(st.awg.domain) : ""}` +
-      ` · Jc ${st.awg.jc} · ${st.awg.jmin}–${st.awg.jmax}</span>`;
-  const o = warpScanOpts;
-  const awgControls = o.protocol === "awg" ? `
-      <div class="row mt-14">
-        <label class="small muted">Сигнатура
-          <select id="warp-prof" class="peer-search">
-            ${WARP_PROFILES.map(([v, l]) =>
-              `<option value="${v}" ${o.profile === v ? "selected" : ""}>${l}</option>`).join("")}
-          </select></label>
-        <label class="small muted">Домен
-          <input id="warp-dom" type="text" class="peer-search" placeholder="авто"
-            value="${esc(o.domain)}"></label>
-        <label class="small muted">Jc
-          <input id="warp-jc" type="number" min="1" max="255" class="peer-search" style="width:64px"
-            value="${o.jc}"></label>
-        <label class="small muted">Jmin
-          <input id="warp-jmin" type="number" min="1" max="1280" class="peer-search" style="width:64px"
-            value="${o.jmin}"></label>
-        <label class="small muted">Jmax
-          <input id="warp-jmax" type="number" min="1" max="1280" class="peer-search" style="width:64px"
-            value="${o.jmax}"></label>
-      </div>` : "";
   const scanner = `
     <div class="panel">
       <div class="panel-head">
         <div><h2>Радар узлов</h2>
         <p>Перебирает адреса пулов Cloudflare и проверяет их рукопожатием
-        с ключами вашей учётной записи — попадание значит рабочий адрес</p>
-        <p class="mt-10">${obfsChip}</p></div>
+        с ключами вашей учётной записи — попадание значит рабочий адрес</p></div>
         <div class="row">
           <div class="seg">
             <button type="button" data-warp-proto="awg"
@@ -4607,7 +4751,6 @@ async function renderWarpVPN() {
             ${st.running ? "" : "disabled"}>Остановить</button>
         </div>
       </div>
-      ${awgControls}
       ${st.running
         ? `<p class="muted">Проверено ${st.done} из ${st.total} · Найдено: <strong>${(st.hits || []).length}</strong>…</p>`
         : (st.done ? `<p class="muted">Проверено ${st.done} из ${st.total} · Найдено: <strong>${(st.hits || []).length}</strong></p>` : "")}
@@ -4616,7 +4759,7 @@ async function renderWarpVPN() {
       ${!a ? '<p class="muted small">Сканеру нужны ключи учётной записи — сначала зарегистрируйте её.</p>' : ""}
     </div>`;
 
-  $("#view").innerHTML = `${vpnTabs()}<div id="job-slot"></div>${card}${scanner}`;
+  $("#view").innerHTML = `${vpnTabs()}<div id="job-slot"></div>${topbar}${card}${scanner}`;
 
   // Пока скан идёт — обновляем картинку; при уходе со страницы опрос
   // останавливается сам.
@@ -4637,12 +4780,16 @@ async function renderWarpVPN() {
   }
 
   const on = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
+  on("warp-chip-acct", () => openWarpAccountDialog(a));
+  on("warp-chip-obfs", openWarpObfsDialog);
+  on("warp-chip-route", openWarpRouteDialog);
   on("warp-scan", async () => {
     try {
       const q = warpScanOpts;
       await api("/api/warp/scan", { method: "POST", body: {
         protocol: q.protocol, profile: q.profile, domain: q.domain,
         jc: q.jc, jmin: q.jmin, jmax: q.jmax, max_hits: q.limit,
+        ifname: q.iface || "",
       } });
       toast("Скан запущен");
       render();
@@ -4667,14 +4814,7 @@ async function renderWarpVPN() {
       el.value = warpScanOpts[key];
     });
   };
-  opt("warp-jc", "jc", 1, 255);
-  opt("warp-jmin", "jmin", 1, 1280);
-  opt("warp-jmax", "jmax", 1, 1280);
   opt("warp-limit", "limit", 1, 100);
-  const domEl = document.getElementById("warp-dom");
-  if (domEl) domEl.addEventListener("change", () => { warpScanOpts.domain = domEl.value.trim(); });
-  const profEl = document.getElementById("warp-prof");
-  if (profEl) profEl.addEventListener("change", () => { warpScanOpts.profile = profEl.value; });
   on("warp-scan-stop", async () => {
     try {
       await api("/api/warp/scan/stop", { method: "POST", body: {} });
@@ -4696,46 +4836,11 @@ async function renderWarpVPN() {
       }
     });
   });
-  on("warp-reg", async () => {
-    try {
-      await api("/api/warp/account", { method: "POST", body: {} });
-      toast("Учётная запись зарегистрирована");
-      render();
-    } catch (err) {
-      toast(err.message, "err");
-    }
-  });
+  on("warp-reg", warpRegisterAccount);
   on("warp-import", openWarpImport);
-  on("warp-conf", () => {
-    const link = document.createElement("a");
-    link.href = "/api/warp/conf";
-    link.download = "warp.conf";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  });
-  on("warp-rereg", () => confirmDialog("Перерегистрация WARP",
-    "Текущая учётная запись будет заменена — существующие клиенты перестанут работать до выдачи нового конфига. Продолжить?",
-    async () => {
-      try {
-        await api("/api/warp/account", { method: "POST", body: {} });
-        toast("Учётная запись перерегистрирована");
-        render();
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    }));
-  on("warp-del", () => confirmDialog("Удаление учётной записи WARP",
-    "Учётная запись будет удалена, конфигурации клиентов перестанут работать. Продолжить?",
-    async () => {
-      try {
-        await api("/api/warp/account", { method: "DELETE" });
-        toast("Учётная запись удалена");
-        render();
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    }));
+  on("warp-conf", warpDownloadConf);
+  on("warp-rereg", warpReregister);
+  on("warp-del", warpDeleteAccount);
 }
 
 async function renderVPN() {

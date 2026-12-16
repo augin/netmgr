@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"netmgr/internal/signature"
@@ -55,6 +56,9 @@ type ScanParams struct {
 	Jc       int    `json:"jc,omitempty"`
 	Jmin     int    `json:"jmin,omitempty"`
 	Jmax     int    `json:"jmax,omitempty"`
+	// Ifname — интерфейс выхода сканера (SO_BINDTODEVICE, как
+	// ifname в c-core/warpscout); пусто — маршрут по умолчанию.
+	Iface string `json:"ifname,omitempty"`
 }
 
 func (p ScanParams) withDefaults() ScanParams {
@@ -223,7 +227,7 @@ type probePre struct {
 }
 
 // send отправляет пакеты обфускации одним потоком перед initiation.
-func (p probePre) send(conn *net.UDPConn) error {
+func (p probePre) send(conn net.Conn) error {
 	for _, pkt := range p.sig {
 		if len(pkt) == 0 {
 			continue
@@ -249,23 +253,42 @@ func (p probePre) send(conn *net.UDPConn) error {
 	return nil
 }
 
+// dialProbe — UDP-соединение с эндпоинтом; ifname привязывает сокет
+// к интерфейсу выхода (SO_BINDTODEVICE — как в c-core/warpscout).
+func dialProbe(ep endpoint, ifname string) (net.Conn, error) {
+	d := &net.Dialer{}
+	if ifname != "" {
+		d.Control = func(network, address string, c syscall.RawConn) error {
+			var opErr error
+			if err := c.Control(func(fd uintptr) {
+				opErr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET,
+					syscall.SO_BINDTODEVICE, ifname)
+			}); err != nil {
+				return err
+			}
+			return opErr
+		}
+	}
+	return d.Dial("udp4", ep.String())
+}
+
 // probeOne — рукопожатие с одним эндпоинтом: отправка пакетов
 // обфускации и initiation, повтор в половине таймаута, ожидание
 // валидного ответа. Возвращает RTT последней отправки
 // (как handshake_ms в c-core).
-func probeOne(ctx context.Context, ep endpoint, id *hsIdentity, pre probePre, timeout time.Duration) (time.Duration, error) {
+func probeOne(ctx context.Context, ep endpoint, id *hsIdentity, pre probePre, ifname string, timeout time.Duration) (time.Duration, error) {
 	idx := randUint32()
 	sess, msg, err := id.createInitiation(idx)
 	if err != nil {
 		return 0, err
 	}
-	return probeOneMsg(ctx, ep, sess, msg, pre, timeout)
+	return probeOneMsg(ctx, ep, sess, msg, pre, ifname, timeout)
 }
 
 // probeOneMsg — проба уже собранной initiation (общая для probeOne).
-func probeOneMsg(ctx context.Context, ep endpoint, sess *hsSession, msg []byte, pre probePre, timeout time.Duration) (time.Duration, error) {
+func probeOneMsg(ctx context.Context, ep endpoint, sess *hsSession, msg []byte, pre probePre, ifname string, timeout time.Duration) (time.Duration, error) {
 	idx := sess.localIdx
-	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IP(ep.ip[:]), Port: ep.port})
+	conn, err := dialProbe(ep, ifname)
 	if err != nil {
 		return 0, err
 	}
@@ -387,6 +410,11 @@ func (sc *Scanner) Start(acct *Account, params ScanParams) error {
 	if len(ports) == 0 {
 		ports = DefaultPorts
 	}
+	if p.Iface != "" {
+		if _, err := net.InterfaceByName(p.Iface); err != nil {
+			return fmt.Errorf("интерфейс выхода %q не найден", p.Iface)
+		}
+	}
 	cands := buildCandidates(prefixes, ports, p.MaxCandidates)
 	if len(cands) == 0 {
 		return errors.New("нет кандидатов: проверьте префиксы и порты")
@@ -425,7 +453,7 @@ func (sc *Scanner) Start(acct *Account, params ScanParams) error {
 					return
 				case <-tick.C:
 				}
-				rtt, err := probeOne(ctx, ep, id, pre, timeout)
+				rtt, err := probeOne(ctx, ep, id, pre, p.Iface, timeout)
 				sc.mu.Lock()
 				sc.state.Done++
 				if err == nil {
