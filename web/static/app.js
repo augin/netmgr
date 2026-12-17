@@ -5549,14 +5549,20 @@ async function renderVPN() {
     return;
   }
   const kind = state.vpnTab === "awg" ? "awg" : "wireguard";
-  let data;
+  let data, srvData;
   try {
-    data = await api("/api/vpn/" + kind);
+    [data, srvData] = await Promise.all([
+      api("/api/vpn/" + kind),
+      api("/api/vpn-servers").catch(() => ({ servers: [] })),
+    ]);
   } catch (err) {
     $("#view").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
     return;
   }
-  const items = data.tunnels || [];
+  // Серверные конфиги лежат в тех же каталогах, что и клиентские
+  // туннели, но управляются в разделе «Серверы VPN» — здесь их скрываем.
+  const serverKeys = new Set((srvData.servers || []).map((s) => `${s.kind}:${s.id}`));
+  const items = (data.tunnels || []).filter((it) => !serverKeys.has(`${kind}:${it.tunnel.id}`));
 
   $("#view").innerHTML = `
     ${vpnTabs()}
