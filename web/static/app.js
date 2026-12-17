@@ -5734,16 +5734,12 @@ async function refreshVPNTunnelsLive() {
         if (document.activeElement !== chk) chk.checked = !!st.up;
         chk.disabled = !data.available;
       }
-      const upEl = document.getElementById("vpn-up-" + t.id);
-      if (upEl) {
-        upEl.innerHTML = st.up ? '<span class="badge badge-up"><span class="dot"></span>поднят</span>' : "";
-      }
       setTextById("vpn-hs-" + t.id, handshakeText(st));
       setTextById("vpn-traffic-" + t.id, trafficText(st));
       const cell = document.getElementById("vpn-conn-" + t.id);
       if (!st.up) {
         delete vpnConn[t.id];
-        if (cell) cell.textContent = "—";
+        if (cell) cell.innerHTML = "";
         if (vpnConnPoll) vpnConnPoll.ids = vpnConnPoll.ids.filter((id) => id !== t.id);
       } else if (vpnConnPoll) {
         if (!vpnConnPoll.ids.includes(t.id)) vpnConnPoll.ids.push(t.id);
@@ -5751,6 +5747,8 @@ async function refreshVPNTunnelsLive() {
           vpnConn[t.id] = { state: "checking" };
           updateVpnConnCell(poll.kind, t.id);
           setTimeout(() => checkVPNConnectivity(poll.kind, t.id), i * 180);
+        } else if (cell && !cell.firstChild) {
+          updateVpnConnCell(poll.kind, t.id);
         }
       }
     });
@@ -5801,7 +5799,7 @@ async function renderVPN() {
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th class="col-switch"></th><th>Имя</th><th>Интерфейс</th><th>Адрес</th><th>Endpoint</th><th>Рукопожатие</th><th>Связь</th><th>Трафик RX / TX</th><th>Загрузка</th><th></th></tr>
+            <tr><th class="col-switch"></th><th>Имя</th><th>Интерфейс</th><th>Адрес</th><th>Endpoint</th><th>Рукопожатие</th><th>Трафик RX / TX</th><th>Загрузка</th><th></th></tr>
           </thead>
           <tbody>
             ${items.length ? items.map((it) => {
@@ -5821,13 +5819,12 @@ async function renderVPN() {
                   ${kind === "awg" ? ` <span class="vb ${(it.awg_version || "wg") !== "wg" ? "tone-accent" : "tone-dim"}">${esc(it.awg_version || "wg")}</span>` : ""}
                   ${isFullTunnel(t) ? ' <span class="badge badge-warn">полный туннель</span>' : ""}
                   ${t.table === "off" ? ' <span class="badge badge-accent">Table=off</span>' : ""}
-                  <span id="vpn-up-${esc(t.id)}">${st.up ? '<span class="badge badge-up"><span class="dot"></span>поднят</span>' : ""}</span>
+                  <span id="vpn-conn-${esc(t.id)}">${st.up ? vpnConnCellHTML(kind, t.id) : ""}</span>
                 </td>
                 <td class="mono">${esc(t.id)}</td>
                 <td class="mono">${esc(t.address || "—")}</td>
                 <td class="mono">${esc(peers.length ? (peers[0].endpoint || "—") : "—")}</td>
                 <td id="vpn-hs-${esc(t.id)}">${esc(handshakeText(st))}</td>
-                <td id="vpn-conn-${esc(t.id)}">${st.up ? vpnConnCellHTML(kind, t.id) : '—'}</td>
                 <td class="mono" id="vpn-traffic-${esc(t.id)}">${esc(trafficText(st))}</td>
                 <td>${it.boot ? '<span class="badge badge-up">при загрузке</span>' : '<span class="badge badge-down">вручную</span>'}</td>
                 <td>
@@ -5837,7 +5834,7 @@ async function renderVPN() {
                   </div>
                 </td>
               </tr>`;
-            }).join("") : '<tr><td colspan="10" class="muted">Туннелей нет</td></tr>'}
+            }).join("") : '<tr><td colspan="9" class="muted">Туннелей нет</td></tr>'}
           </tbody>
         </table>
       </div>
