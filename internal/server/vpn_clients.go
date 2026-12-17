@@ -101,10 +101,20 @@ func (s *Server) handleVPNClientCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.setVPNClientMeta(kind, id, pub, config.VPNClientMeta{
+	meta := config.VPNClientMeta{
 		Name:       strings.TrimSpace(req.Name),
 		PrivateKey: priv,
-	})
+	}
+	// Сигнатура I1–I5 клиента AWG генерируется сразу (у пира своя).
+	if kind == vpn.KindAWG && t.Amnezia != nil {
+		sig, err := newClientSignature(t)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		meta.Signature = sig
+	}
+	s.setVPNClientMeta(kind, id, pub, meta)
 	if err := s.saveConfig(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

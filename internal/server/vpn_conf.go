@@ -9,8 +9,31 @@ import (
 
 	"netmgr/internal/config"
 	"netmgr/internal/qr"
+	"netmgr/internal/signature"
 	"netmgr/internal/vpn"
 )
+
+// clientSigProfile — профиль сигнатуры клиента: для AWG 3.x dtls
+// (компактнее — как в awg-manager), иначе quic_initial.
+func clientSigProfile(t *vpn.Tunnel) string {
+	if strings.HasPrefix(t.AWGVersion(), "AWG 3") {
+		return "dtls"
+	}
+	return signature.DefaultProfile
+}
+
+// newClientSignature генерирует сигнатуру I1–I5 для клиента AWG.
+func newClientSignature(t *vpn.Tunnel) (*config.VPNClientSignature, error) {
+	res, err := signature.Generate(clientSigProfile(t))
+	if err != nil {
+		return nil, err
+	}
+	return &config.VPNClientSignature{
+		Profile: res.Profile,
+		I1:      res.Packets.I1, I2: res.Packets.I2, I3: res.Packets.I3,
+		I4: res.Packets.I4, I5: res.Packets.I5,
+	}, nil
+}
 
 // clientConfText собирает .conf клиента; второй результат — код HTTP.
 func (s *Server) clientConfText(kind, id, pub string) (string, int, error) {
@@ -36,6 +59,19 @@ func (s *Server) clientConfText(kind, id, pub string) (string, int, error) {
 	if !inMeta || mc.PrivateKey == "" {
 		return "", http.StatusBadRequest, fmt.Errorf(
 			"приватный ключ клиента неизвестен: конфигурация создана вне панели")
+	}
+	// Сигнатура принадлежит клиенту (как в awg-manager): у клиентов,
+	// созданных до её появления, генерируем один раз и сохраняем.
+	if kind == vpn.KindAWG && t.Amnezia != nil && mc.Signature.Empty() {
+		sig, err := newClientSignature(t)
+		if err != nil {
+			return "", http.StatusInternalServerError, err
+		}
+		mc.Signature = sig
+		s.setVPNClientMeta(kind, id, pub, mc)
+		if err := s.saveConfig(); err != nil {
+			return "", http.StatusInternalServerError, err
+		}
 	}
 	host, err := resolveEndpoint(meta.EndpointHost, s.wanIP())
 	if err != nil {
@@ -162,16 +198,27 @@ func clientConf(t *vpn.Tunnel, peer vpn.Peer, mc config.VPNClientMeta, nat bool,
 	b.WriteString("[Interface]\n")
 	fmt.Fprintf(&b, "PrivateKey = %s\n", mc.PrivateKey)
 	fmt.Fprintf(&b, "Address = %s/%d\n", ip, prefix)
-	if domainRouting && serverIP != "" {
+	// DNS — всегда (сервер в туннеле): без строки клиент остаётся без
+	// резолва, даже если доменная маршрутизация выключена.
+	if serverIP != "" {
 		fmt.Fprintf(&b, "DNS = %s\n", serverIP)
 	}
-	if t.MTU > 0 {
-		fmt.Fprintf(&b, "MTU = %d\n", t.MTU)
+	// MTU — всегда: явный из настроек сервера или умолчание 1376
+	// (как в awg-manager для managed-серверов).
+	mtu := t.MTU
+	if mtu <= 0 {
+		mtu = 1376
 	}
+	fmt.Fprintf(&b, "MTU = %d\n", mtu)
 	if a := t.Amnezia; a != nil {
-		// Полный набор обфускации сервера: Jc..H4 (числа или диапазоны),
-		// параметры AWG 3.0/3.1, сигнатура I1–I5.
-		for _, kv := range a.ConfLines() {
+		// Полный набор обфускации: Jc..H4 (числа или диапазоны), параметры
+		// AWG 3.0/3.1, сигнатура I1–I5 клиента (или сервера, если своей
+		// у клиента нет).
+		cp := *a
+		if sig := mc.Signature; !sig.Empty() {
+			cp.I1, cp.I2, cp.I3, cp.I4, cp.I5 = sig.I1, sig.I2, sig.I3, sig.I4, sig.I5
+		}
+		for _, kv := range cp.ConfLines() {
 			fmt.Fprintf(&b, "%s = %s\n", kv.Key, kv.Value)
 		}
 	}

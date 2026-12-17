@@ -147,13 +147,16 @@ func TestClientConfDomainRouting(t *testing.T) {
 	peer := vpn.Peer{PublicKey: "PUB", AllowedIPs: "172.19.6.2/32"}
 	mc := config.VPNClientMeta{Name: "Клиент", PrivateKey: clientPriv}
 
-	// Без маршрутизации по доменам — как раньше.
+	// Без маршрутизации по доменам: DNS и MTU всё равно есть, пула fake-ip нет.
 	conf, err := clientConf(tun, peer, mc, false, "vpn.example.com", false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(conf, "DNS =") || strings.Contains(conf, "198.18.0.0/15") {
-		t.Errorf("конфиг без опции изменился:\n%s", conf)
+	if !strings.Contains(conf, "DNS = 172.19.6.1") || !strings.Contains(conf, "MTU = 1376") {
+		t.Errorf("нет DNS или MTU по умолчанию:\n%s", conf)
+	}
+	if strings.Contains(conf, "198.18.0.0/15") {
+		t.Errorf("без опции появился пул fake-ip:\n%s", conf)
 	}
 
 	// С маршрутизацией по доменам: DNS роутера и маршрут на пул fake-ip.

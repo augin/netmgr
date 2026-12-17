@@ -29,6 +29,24 @@ type VPNClientMeta struct {
 	PrivateKey string    `json:"private_key,omitempty"`
 	Disabled   bool      `json:"disabled,omitempty"`
 	Peer       *vpn.Peer `json:"peer,omitempty"` // пир в парковке при Disabled
+	// Signature — маскировочные пакеты I1–I5 клиента (как в awg-manager:
+	// сигнатура принадлежит пиру, а не серверу).
+	Signature *VPNClientSignature `json:"signature,omitempty"`
+}
+
+// VPNClientSignature — сигнатура клиента AWG: профиль и CPS-строки I1–I5.
+type VPNClientSignature struct {
+	Profile string `json:"profile,omitempty"`
+	I1      string `json:"i1,omitempty"`
+	I2      string `json:"i2,omitempty"`
+	I3      string `json:"i3,omitempty"`
+	I4      string `json:"i4,omitempty"`
+	I5      string `json:"i5,omitempty"`
+}
+
+// Empty сообщает, что сигнатура не задана.
+func (s *VPNClientSignature) Empty() bool {
+	return s == nil || (s.I1 == "" && s.I2 == "" && s.I3 == "" && s.I4 == "" && s.I5 == "")
 }
 
 // Режимы NAT сервера VPN.

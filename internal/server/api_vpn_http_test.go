@@ -334,10 +334,23 @@ func TestVPNServerCreateAWGObfs(t *testing.T) {
 	seg := clients[0].(map[string]any)["seg"].(string)
 	_, body := e.raw("GET", "/api/vpn-servers/awg/awg1/clients/"+seg+"/conf", nil, false)
 	conf := string(body)
-	for _, want := range []string{"Jc = ", "Jmin = ", "Jmax = ", "S1 = ", "S2 = ", "H1 = ", "H4 = "} {
+	for _, want := range []string{"Jc = ", "Jmin = ", "Jmax = ", "S1 = ", "S2 = ", "H1 = ", "H4 = ",
+		"DNS = 192.0.2.1", "MTU = 1376", "I1 = "} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("нет %q в конфиге клиента:\n%s", want, conf)
 		}
+	}
+	// Сигнатура I1–I5 принадлежит клиенту и стабильна между скачиваниями.
+	i1 := ""
+	for _, ln := range strings.Split(conf, "\n") {
+		if strings.HasPrefix(ln, "I1 = ") {
+			i1 = ln
+			break
+		}
+	}
+	_, body2 := e.raw("GET", "/api/vpn-servers/awg/awg1/clients/"+seg+"/conf", nil, false)
+	if !strings.Contains(string(body2), i1) {
+		t.Errorf("сигнатура клиента изменилась между скачиваниями")
 	}
 }
 
