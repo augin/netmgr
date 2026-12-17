@@ -2138,14 +2138,38 @@ const SVG_QR = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strok
 const SVG_COPY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg>';
 const SVG_DOWNLOAD = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 3v9m0 0l-3.5-3.5M10 12l3.5-3.5"/><path d="M3.5 14.5v1a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1"/></svg>';
 
-// Текст последнего рукопожатия клиента.
-function peerHandshakeText(ts) {
+// Склонение русских существительных после числа.
+function pluralRu(n, one, few, many) {
+  const n10 = n % 10;
+  const n100 = n % 100;
+  if (n10 === 1 && n100 !== 11) return one;
+  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return few;
+  return many;
+}
+
+// Относительное время рукопожатия в формате awg-manager:
+// «только что», «42 сек. назад», «3 минуты назад», «2 часа назад»,
+// «5 дней назад».
+function handshakeAgoText(ts) {
   if (!ts) return "—";
   const diff = Math.floor(Date.now() / 1000) - ts;
-  if (diff < 60) return "только что";
-  if (diff < 3600) return `${Math.floor(diff / 60)} мин назад`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)} ч назад`;
-  return `${Math.floor(diff / 86400)} дн назад`;
+  if (diff < 10) return "только что";
+  if (diff < 60) return `${diff} сек. назад`;
+  if (diff < 3600) {
+    const m = Math.floor(diff / 60);
+    return `${m} ${pluralRu(m, "минуту", "минуты", "минут")} назад`;
+  }
+  if (diff < 86400) {
+    const h = Math.floor(diff / 3600);
+    return `${h} ${pluralRu(h, "час", "часа", "часов")} назад`;
+  }
+  const d = Math.floor(diff / 86400);
+  return `${d} ${pluralRu(d, "день", "дня", "дней")} назад`;
+}
+
+// Текст последнего рукопожатия клиента.
+function peerHandshakeText(ts) {
+  return handshakeAgoText(ts);
 }
 
 // ipToSubnet — сеть из CIDR: "10.1.0.27/24" → "10.1.0.0/24".
@@ -4672,10 +4696,7 @@ function isFullTunnel(tun) {
 function handshakeText(status) {
   const hs = (status.peers || []).map((p) => p.last_handshake).filter((v) => v > 0);
   if (!hs.length) return "—";
-  const sec = Math.floor(Date.now() / 1000 - Math.max(...hs));
-  if (sec < 90) return `${sec} с назад`;
-  if (sec < 5400) return `${Math.floor(sec / 60)} мин назад`;
-  return new Date(Math.max(...hs) * 1000).toLocaleString("ru-RU");
+  return handshakeAgoText(Math.max(...hs));
 }
 
 function trafficText(status) {
