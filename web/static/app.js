@@ -2830,7 +2830,7 @@ async function openVpnObfuscation(s) {
           await api(`/api/vpn-servers/${s.kind}/${encodeURIComponent(s.id)}`,
             { method: "PUT", body: srvPayload(s, { amnezia }) });
           closeModal();
-          toast("Параметры сохранены — перезапустите сервер");
+          toast("Параметры сохранены — запущенный сервер перезапущен автоматически");
           render();
         } catch (err) {
           toast(err.message, "err");

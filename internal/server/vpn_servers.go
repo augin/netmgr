@@ -3,10 +3,14 @@ package server
 // Серверы VPN: вид для API, создание, настройки, режимы NAT и доступ в LAN.
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"math/rand"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -372,6 +376,11 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "сервер не найден")
 		return
 	}
+	// Старый файл — чтобы понять, изменились ли параметры интерфейса
+	// (порт, MTU, обфускация): их нельзя применить через syncconf —
+	// исчезнувшие ключи (например, 3.1 при переходе на 2.0) он не
+	// удаляет, нужен перезапуск интерфейса.
+	oldConf, _ := os.ReadFile(filepath.Join(vpn.Dir(kind), id+".conf"))
 	t.Name = strings.TrimSpace(req.Name)
 	if t.Name == "" {
 		t.Name = id
@@ -424,7 +433,17 @@ func (s *Server) handleVPNServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.applyLiveIfUp(kind, id)
+	if bytes.Equal(oldConf, t.Render()) {
+		s.applyLiveIfUp(kind, id)
+	} else if vpn.Status(kind, id).Up {
+		// Перезапуск поднятого сервера: новый конфиг целиком, без
+		// остатков старых параметров.
+		_, _ = vpn.Down(kind, id)
+		if out, err := vpn.Up(kind, id); err != nil {
+			log.Printf("vpn server %s/%s: перезапуск после изменения конфига: %v: %s",
+				kind, id, err, strings.TrimSpace(out))
+		}
+	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "vpn.server.update",
 		fmt.Sprintf("%s: %s :%d nat=%s lan=%s endpoint=%q",
 			kind, id, t.ListenPort, meta.NATModeValue(), strings.Join(meta.LANAccess, ","), host))
