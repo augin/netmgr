@@ -380,3 +380,76 @@ func TestVPNServerCreateObfsRules(t *testing.T) {
 		t.Errorf("Jmin>Jmax: %d, ожидался отказ", status)
 	}
 }
+
+// TestVPNServerCreateAWGObfsVersions — создание AWG-сервера с выбранной
+// версией обфускации: параметры версии попадают в конфиг сервера и
+// клиентов; по умолчанию — последняя (3.1).
+func TestVPNServerCreateAWGObfsVersions(t *testing.T) {
+	e := newTestEnv(t)
+	check := func(id, version string, want ...string) {
+		t.Helper()
+		body := map[string]any{
+			"kind": "awg", "id": id, "address": "192.0.2.1/24",
+			"listen_port": 51830, "obfs_version": version,
+		}
+		status, out := e.do("POST", "/api/vpn-servers", body)
+		if status != http.StatusOK {
+			t.Fatalf("%s: создание: %d %v", id, status, out)
+		}
+		status, _ = e.do("POST", "/api/vpn-servers/awg/"+id+"/clients",
+			map[string]any{"name": "phone"})
+		if status != http.StatusOK {
+			t.Fatalf("%s: клиент: %d", id, status)
+		}
+		srv := e.serverByID(id)
+		seg := srv["clients"].([]any)[0].(map[string]any)["seg"].(string)
+		_, conf := e.raw("GET", "/api/vpn-servers/awg/"+id+"/clients/"+seg+"/conf", nil, false)
+		text := string(conf)
+		for _, w := range want {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s (%s): нет %q в конфиге клиента:\n%s", id, version, w, text)
+			}
+		}
+	}
+	// 1.5: числовые H и сигнатура I1.
+	check("awg15", "1.5", "I1 = ")
+	// 2.0: H-диапазоны, без сигнатуры.
+	status, _ := e.do("GET", "/api/vpn-servers", nil)
+	_ = status
+	tun20, err := vpn.Read(vpn.KindAWG, "awg15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tun20.Amnezia == nil || tun20.Amnezia.I1 == "" || tun20.Amnezia.H1Range != "" {
+		t.Errorf("awg15 параметры: %+v", tun20.Amnezia)
+	}
+	// 2.0
+	check("awg20", "2.0")
+	tun20, err = vpn.Read(vpn.KindAWG, "awg20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tun20.Amnezia == nil || tun20.Amnezia.H1Range == "" || tun20.Amnezia.I1 != "" {
+		t.Errorf("awg20 параметры: %+v", tun20.Amnezia)
+	}
+	if got := tun20.AWGVersion(); got != "AWG 2.0" {
+		t.Errorf("awg20 версия: %s", got)
+	}
+	// 3.1 (по умолчанию — пустая версия): заголовки, флаги, S3/S4.
+	check("awg31", "", "HeaderProtectionKey = ", "RandomTrailers = on",
+		"DisableCookies = on", "ContentPaddingAddition = ", "S3 = ", "S4 = ")
+	tun31, err := vpn.Read(vpn.KindAWG, "awg31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tun31.AWGVersion(); got != "AWG 3.1" {
+		t.Errorf("awg31 версия: %s", got)
+	}
+	// Неизвестная версия — отказ.
+	if status, _ := e.do("POST", "/api/vpn-servers", map[string]any{
+		"kind": "awg", "id": "awgxx", "address": "192.0.2.1/24",
+		"listen_port": 51831, "obfs_version": "9.9",
+	}); status != http.StatusBadRequest {
+		t.Errorf("неизвестная версия: %d", status)
+	}
+}

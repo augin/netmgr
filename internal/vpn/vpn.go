@@ -45,24 +45,103 @@ type Peer struct {
 	Extra        []KV   `json:"extra"`
 }
 
-// AmneziaParams — параметры обфускации AmneziaWG.
+// AmneziaParams — параметры обфускации AmneziaWG (версии 1.0–3.1).
 type AmneziaParams struct {
 	Jc   int    `json:"jc"`
 	Jmin int    `json:"jmin"`
 	Jmax int    `json:"jmax"`
 	S1   int    `json:"s1"`
 	S2   int    `json:"s2"`
+	S3   int    `json:"s3,omitempty"` // AWG 3.0
+	S4   int    `json:"s4,omitempty"` // AWG 3.0
 	H1   uint32 `json:"h1"`
 	H2   uint32 `json:"h2"`
 	H3   uint32 `json:"h3"`
 	H4   uint32 `json:"h4"`
-	// Маскировочные пакеты I1–I5 (CPS-строки) — клиентская обфускация:
-	// туннели WARP шлют их перед рукопожатием.
+	// H1–H4 диапазонами «min-max» (AWG 2.0); если заданы — заменяют
+	// числовые H1–H4 в конфиге.
+	H1Range string `json:"h1_range,omitempty"`
+	H2Range string `json:"h2_range,omitempty"`
+	H3Range string `json:"h3_range,omitempty"`
+	H4Range string `json:"h4_range,omitempty"`
+	// Маскировочные пакеты I1–I5 (CPS-строки, AWG 1.5+).
 	I1 string `json:"i1,omitempty"`
 	I2 string `json:"i2,omitempty"`
 	I3 string `json:"i3,omitempty"`
 	I4 string `json:"i4,omitempty"`
 	I5 string `json:"i5,omitempty"`
+	// AmneziaWG 3.0: защита заголовков, паддинг и таймеры (число или
+	// диапазон min-max).
+	HeaderProtectionKey    string `json:"header_protection_key,omitempty"`
+	ContentPaddingAddition string `json:"content_padding_addition,omitempty"`
+	RekeyAfterTime         string `json:"rekey_after_time,omitempty"`
+	RekeyTimeout           string `json:"rekey_timeout,omitempty"`
+	RejectAfterTime        string `json:"reject_after_time,omitempty"`
+	KeepaliveTimeout       string `json:"keepalive_timeout,omitempty"`
+	MaxHandshakeAttempts   string `json:"max_handshake_attempts,omitempty"`
+	// AmneziaWG 3.1: флаги устройства.
+	RandomTrailers bool `json:"random_trailers,omitempty"`
+	DisableCookies bool `json:"disable_cookies,omitempty"`
+}
+
+// ConfLines — строки [Interface] с параметрами обфускации в порядке
+// записи (общие для серверного конфига и .conf клиента).
+func (a *AmneziaParams) ConfLines() []KV {
+	if a == nil {
+		return nil
+	}
+	out := []KV{
+		{"Jc", strconv.Itoa(a.Jc)},
+		{"Jmin", strconv.Itoa(a.Jmin)},
+		{"Jmax", strconv.Itoa(a.Jmax)},
+		{"S1", strconv.Itoa(a.S1)},
+		{"S2", strconv.Itoa(a.S2)},
+	}
+	if a.S3 > 0 {
+		out = append(out, KV{"S3", strconv.Itoa(a.S3)})
+	}
+	if a.S4 > 0 {
+		out = append(out, KV{"S4", strconv.Itoa(a.S4)})
+	}
+	hs := []struct {
+		n uint32
+		r string
+	}{{a.H1, a.H1Range}, {a.H2, a.H2Range}, {a.H3, a.H3Range}, {a.H4, a.H4Range}}
+	for i, h := range hs {
+		key := "H" + strconv.Itoa(i+1)
+		if strings.TrimSpace(h.r) != "" {
+			out = append(out, KV{key, strings.TrimSpace(h.r)})
+		} else {
+			out = append(out, KV{key, strconv.FormatUint(uint64(h.n), 10)})
+		}
+	}
+	if a.HeaderProtectionKey != "" {
+		out = append(out, KV{"HeaderProtectionKey", a.HeaderProtectionKey})
+	}
+	for _, kv := range []KV{
+		{"ContentPaddingAddition", a.ContentPaddingAddition},
+		{"RekeyAfterTime", a.RekeyAfterTime},
+		{"RekeyTimeout", a.RekeyTimeout},
+		{"RejectAfterTime", a.RejectAfterTime},
+		{"KeepaliveTimeout", a.KeepaliveTimeout},
+		{"MaxHandshakeAttempts", a.MaxHandshakeAttempts},
+	} {
+		if kv.Value != "" {
+			out = append(out, kv)
+		}
+	}
+	for i, sig := range []string{a.I1, a.I2, a.I3, a.I4, a.I5} {
+		if s := strings.TrimSpace(sig); s != "" {
+			out = append(out, KV{"I" + strconv.Itoa(i+1), s})
+		}
+	}
+	if a.RandomTrailers {
+		out = append(out, KV{"RandomTrailers", "on"})
+	}
+	if a.DisableCookies {
+		out = append(out, KV{"DisableCookies", "on"})
+	}
+	return out
 }
 
 // Tunnel — туннель WireGuard/AWG (секции [Interface] и [Peer]).
@@ -260,35 +339,31 @@ func parseInterfaceField(t *Tunnel, key, value string) {
 		t.ensureAmnezia().S1, _ = strconv.Atoi(value)
 	case "s2":
 		t.ensureAmnezia().S2, _ = strconv.Atoi(value)
+	case "s3":
+		t.ensureAmnezia().S3, _ = strconv.Atoi(value)
+	case "s4":
+		t.ensureAmnezia().S4, _ = strconv.Atoi(value)
 	case "h1":
-		// Диапазон «min-max» (AWG 2.0) сохраняем в Extra — в числа
-		// он не превращается.
 		if strings.Contains(value, "-") {
-			t.Extra = append(t.Extra, KV{Key: "h1", Value: value})
+			t.ensureAmnezia().H1Range = value
 		} else {
 			t.ensureAmnezia().H1 = parseUint32(value)
 		}
 	case "h2":
-		// Диапазон «min-max» (AWG 2.0) сохраняем в Extra — в числа
-		// он не превращается.
 		if strings.Contains(value, "-") {
-			t.Extra = append(t.Extra, KV{Key: "h2", Value: value})
+			t.ensureAmnezia().H2Range = value
 		} else {
 			t.ensureAmnezia().H2 = parseUint32(value)
 		}
 	case "h3":
-		// Диапазон «min-max» (AWG 2.0) сохраняем в Extra — в числа
-		// он не превращается.
 		if strings.Contains(value, "-") {
-			t.Extra = append(t.Extra, KV{Key: "h3", Value: value})
+			t.ensureAmnezia().H3Range = value
 		} else {
 			t.ensureAmnezia().H3 = parseUint32(value)
 		}
 	case "h4":
-		// Диапазон «min-max» (AWG 2.0) сохраняем в Extra — в числа
-		// он не превращается.
 		if strings.Contains(value, "-") {
-			t.Extra = append(t.Extra, KV{Key: "h4", Value: value})
+			t.ensureAmnezia().H4Range = value
 		} else {
 			t.ensureAmnezia().H4 = parseUint32(value)
 		}
@@ -302,6 +377,24 @@ func parseInterfaceField(t *Tunnel, key, value string) {
 		t.ensureAmnezia().I4 = value
 	case "i5":
 		t.ensureAmnezia().I5 = value
+	case "headerprotectionkey":
+		t.ensureAmnezia().HeaderProtectionKey = value
+	case "contentpaddingaddition":
+		t.ensureAmnezia().ContentPaddingAddition = value
+	case "rekeyaftertime":
+		t.ensureAmnezia().RekeyAfterTime = value
+	case "rekeytimeout":
+		t.ensureAmnezia().RekeyTimeout = value
+	case "rejectaftertime":
+		t.ensureAmnezia().RejectAfterTime = value
+	case "keepalivetimeout":
+		t.ensureAmnezia().KeepaliveTimeout = value
+	case "maxhandshakeattempts":
+		t.ensureAmnezia().MaxHandshakeAttempts = value
+	case "randomtrailers":
+		t.ensureAmnezia().RandomTrailers = parseOnOff(value)
+	case "disablecookies":
+		t.ensureAmnezia().DisableCookies = parseOnOff(value)
 	default:
 		t.Extra = append(t.Extra, KV{Key: key, Value: value})
 	}
@@ -322,6 +415,15 @@ func parsePeerField(p *Peer, key, value string) {
 	default:
 		p.Extra = append(p.Extra, KV{Key: key, Value: value})
 	}
+}
+
+// parseOnOff разбирает булев флаг AWG («on»/«true»/«yes»/«1»).
+func parseOnOff(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "on", "true", "yes", "1":
+		return true
+	}
+	return false
 }
 
 func parseUint32(value string) uint32 {
@@ -354,19 +456,8 @@ func (t *Tunnel) Render() []byte {
 	}
 	writeKV(&b, "Table", t.Table)
 	if a := t.Amnezia; a != nil {
-		writeKV(&b, "Jc", strconv.Itoa(a.Jc))
-		writeKV(&b, "Jmin", strconv.Itoa(a.Jmin))
-		writeKV(&b, "Jmax", strconv.Itoa(a.Jmax))
-		writeKV(&b, "S1", strconv.Itoa(a.S1))
-		writeKV(&b, "S2", strconv.Itoa(a.S2))
-		writeKV(&b, "H1", strconv.FormatUint(uint64(a.H1), 10))
-		writeKV(&b, "H2", strconv.FormatUint(uint64(a.H2), 10))
-		writeKV(&b, "H3", strconv.FormatUint(uint64(a.H3), 10))
-		writeKV(&b, "H4", strconv.FormatUint(uint64(a.H4), 10))
-		for i, sig := range []string{a.I1, a.I2, a.I3, a.I4, a.I5} {
-			if strings.TrimSpace(sig) != "" {
-				writeKV(&b, "I"+strconv.Itoa(i+1), sig)
-			}
+		for _, kv := range a.ConfLines() {
+			writeKV(&b, kv.Key, kv.Value)
 		}
 	}
 	for _, kv := range t.Extra {

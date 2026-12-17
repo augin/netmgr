@@ -169,9 +169,11 @@ func clientConf(t *vpn.Tunnel, peer vpn.Peer, mc config.VPNClientMeta, nat bool,
 		fmt.Fprintf(&b, "MTU = %d\n", t.MTU)
 	}
 	if a := t.Amnezia; a != nil {
-		fmt.Fprintf(&b, "Jc = %d\nJmin = %d\nJmax = %d\nS1 = %d\nS2 = %d\n",
-			a.Jc, a.Jmin, a.Jmax, a.S1, a.S2)
-		fmt.Fprintf(&b, "H1 = %d\nH2 = %d\nH3 = %d\nH4 = %d\n", a.H1, a.H2, a.H3, a.H4)
+		// Полный набор обфускации сервера: Jc..H4 (числа или диапазоны),
+		// параметры AWG 3.0/3.1, сигнатура I1–I5.
+		for _, kv := range a.ConfLines() {
+			fmt.Fprintf(&b, "%s = %s\n", kv.Key, kv.Value)
+		}
 	}
 	b.WriteString("\n[Peer]\n")
 	fmt.Fprintf(&b, "PublicKey = %s\n", serverPub)

@@ -27,7 +27,21 @@ func (t *Tunnel) AWGVersion() string {
 	if t == nil {
 		return "wg"
 	}
+	if t.Amnezia == nil && len(t.Extra) == 0 {
+		return "wg"
+	}
+	a := t.Amnezia
 	var awg31, awg30, rangeH bool
+	if a != nil {
+		awg31 = a.RandomTrailers || a.DisableCookies
+		awg30 = a.HeaderProtectionKey != "" || a.ContentPaddingAddition != "" ||
+			a.RekeyAfterTime != "" || a.RekeyTimeout != "" ||
+			a.RejectAfterTime != "" || a.KeepaliveTimeout != "" ||
+			a.MaxHandshakeAttempts != ""
+		rangeH = a.H1Range != "" || a.H2Range != "" || a.H3Range != "" || a.H4Range != ""
+	}
+	// Параметры 3.0/3.1 и H-диапазоны в Extra — для конфигов,
+	// импортированных до появления явных полей.
 	for _, kv := range t.Extra {
 		k := strings.ToLower(strings.TrimSpace(kv.Key))
 		switch {
@@ -41,7 +55,7 @@ func (t *Tunnel) AWGVersion() string {
 			}
 		}
 	}
-	if t.Amnezia == nil && !rangeH {
+	if a == nil && !rangeH {
 		return "wg"
 	}
 	if awg31 {
@@ -53,11 +67,10 @@ func (t *Tunnel) AWGVersion() string {
 	if rangeH {
 		return "AWG 2.0"
 	}
-	a := t.Amnezia
-	if a != nil && (a.I1 != "" || a.I2 != "" || a.I3 != "" || a.I4 != "" || a.I5 != "") {
+	if a.I1 != "" || a.I2 != "" || a.I3 != "" || a.I4 != "" || a.I5 != "" {
 		return "AWG 1.5"
 	}
-	if a != nil && a.H1 > 0 && a.H2 > 0 && a.H3 > 0 && a.H4 > 0 {
+	if a.H1 > 0 && a.H2 > 0 && a.H3 > 0 && a.H4 > 0 {
 		return "AWG 1.0"
 	}
 	return "wg"

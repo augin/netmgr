@@ -2692,30 +2692,130 @@ function genAmnezia() {
 }
 
 // Заполнить поля формы параметров обфускации значениями.
-function fillObfsFields(root, p) {
-  const set = (id, v) => { const el = $(`#${id}`, root); if (el) el.value = v; };
-  set("vob-jc", p.jc); set("vob-jmin", p.jmin); set("vob-jmax", p.jmax);
-  set("vob-s1", p.s1); set("vob-s2", p.s2);
-  set("vob-h1", p.h1); set("vob-h2", p.h2); set("vob-h3", p.h3); set("vob-h4", p.h4);
-}
+// Версии параметров обфускации AWG (по умолчанию — последняя 3.1).
+const AWG_VERSIONS = [
+  ["3.1", "AWG 3.1 (новейшая)"], ["3.0", "AWG 3.0"], ["2.0", "AWG 2.0"],
+  ["1.5", "AWG 1.5"], ["1.0", "AWG 1.0"],
+];
 
-// Форма параметров обфускации AmneziaWG.
-function openVpnObfuscation(s) {
-  const a = s.amnezia || genAmnezia();
-  const num = (id, label, val, help) => fld(id, label, String(val == null ? 0 : val), { type: "number", help });
-  const body = el(`<div class="form-grid">
-    ${num("vob-jc", "Jc", a.jc, "Число подделываемых пакетов (0–255)")}
-    ${num("vob-jmin", "Jmin", a.jmin, "Минимальный размер junk-пакета")}
-    ${num("vob-jmax", "Jmax", a.jmax, "Максимальный размер junk-пакета")}
-    ${num("vob-s1", "S1", a.s1, "Смещение заголовка (0 — случайное)")}
-    ${num("vob-s2", "S2", a.s2, "Смещение заголовка (0 — случайное)")}
-    ${num("vob-h1", "H1", a.h1, "Хеш-последовательность 1")}
-    ${num("vob-h2", "H2", a.h2, "Хеш-последовательность 2")}
-    ${num("vob-h3", "H3", a.h3, "Хеш-последовательность 3")}
-    ${num("vob-h4", "H4", a.h4, "Хеш-последовательность 4")}
+// Поля параметров обфускации AWG (общие для диалога сервера и туннеля).
+// prefix — «vob-» у сервера, «v-» у туннеля.
+function awgObfsFieldsHTML(a, prefix) {
+  const num = (id, label, val, help) => fld(prefix + id, label,
+    String(val == null ? 0 : val), { type: "number", help });
+  const hval = (n) => a["h" + n + "_range"] || (a["h" + n] != null ? a["h" + n] : "");
+  const chk = (id, label, on) =>
+    `<label class="check"><input type="checkbox" id="${prefix}${id}" ${on ? "checked" : ""}> ${label}</label>`;
+  return `<div class="form-grid">
+    ${num("jc", "Jc", a.jc, "Число подделываемых пакетов (0–255)")}
+    ${num("jmin", "Jmin", a.jmin, "Минимальный размер junk-пакета")}
+    ${num("jmax", "Jmax", a.jmax, "Максимальный размер junk-пакета")}
+    ${num("s1", "S1", a.s1, "Смещение заголовка")}
+    ${num("s2", "S2", a.s2, "Смещение заголовка")}
+    ${num("s3", "S3 (AWG 3.0)", a.s3, "Cookie-паддинг, ≥ 12 при защите заголовков")}
+    ${num("s4", "S4 (AWG 3.0)", a.s4, "Паддинг данных, ≥ 12 при защите заголовков")}
+    ${fld(prefix + "h1", "H1", hval(1), { help: "Число или диапазон min-max (AWG 2.0)" })}
+    ${fld(prefix + "h2", "H2", hval(2))}
+    ${fld(prefix + "h3", "H3", hval(3))}
+    ${fld(prefix + "h4", "H4", hval(4))}
+    ${fld(prefix + "hp", "HeaderProtectionKey (AWG 3.0)", a.header_protection_key || "",
+      { wide: true, help: "base64-ключ 32 байта; пусто — без защиты заголовков" })}
+    ${fld(prefix + "cpa", "ContentPaddingAddition", a.content_padding_addition || "",
+      { help: "AWG 3.0: число или диапазон min-max" })}
+    ${fld(prefix + "rat", "RekeyAfterTime", a.rekey_after_time || "")}
+    ${fld(prefix + "rtm", "RekeyTimeout", a.rekey_timeout || "")}
+    ${fld(prefix + "rej", "RejectAfterTime", a.reject_after_time || "")}
+    ${fld(prefix + "kat", "KeepaliveTimeout", a.keepalive_timeout || "")}
+    ${fld(prefix + "mha", "MaxHandshakeAttempts", a.max_handshake_attempts || "")}
+    ${fld(prefix + "i1", "I1 — маскировочный пакет (CPS)", a.i1 || "",
+      { wide: true, help: "Например: <b 0x…><r 16><t>. Пусто — без пакета" })}
+    ${fld(prefix + "i2", "I2", a.i2 || "", { wide: true })}
+    ${fld(prefix + "i3", "I3", a.i3 || "", { wide: true })}
+    ${fld(prefix + "i4", "I4", a.i4 || "", { wide: true })}
+    ${fld(prefix + "i5", "I5", a.i5 || "", { wide: true })}
   </div>
   <div class="row mt-14">
-    <button class="btn btn-sm" id="vob-gen" type="button">Сгенерировать случайные</button>
+    ${chk("rt", "RandomTrailers (AWG 3.1)", !!a.random_trailers)}
+    ${chk("dc", "DisableCookies (AWG 3.1)", !!a.disable_cookies)}
+  </div>`;
+}
+
+// Заполнить поля формы значениями параметров.
+function fillObfsFields(root, prefix, p) {
+  const set = (id, v) => {
+    const el = $(`#${prefix}${id}`, root);
+    if (el) el.value = v == null ? "" : v;
+  };
+  set("jc", p.jc); set("jmin", p.jmin); set("jmax", p.jmax);
+  set("s1", p.s1); set("s2", p.s2); set("s3", p.s3); set("s4", p.s4);
+  for (let n = 1; n <= 4; n++) {
+    set("h" + n, p["h" + n + "_range"] || (p["h" + n] != null ? p["h" + n] : ""));
+  }
+  set("hp", p.header_protection_key || "");
+  set("cpa", p.content_padding_addition || "");
+  set("rat", p.rekey_after_time || ""); set("rtm", p.rekey_timeout || "");
+  set("rej", p.reject_after_time || ""); set("kat", p.keepalive_timeout || "");
+  set("mha", p.max_handshake_attempts || "");
+  for (let n = 1; n <= 5; n++) set("i" + n, p["i" + n] || "");
+  const rt = $(`#${prefix}rt`, root); if (rt) rt.checked = !!p.random_trailers;
+  const dc = $(`#${prefix}dc`, root); if (dc) dc.checked = !!p.disable_cookies;
+}
+
+// Собрать параметры обфускации из полей формы в payload API.
+function collectObfs(root, prefix) {
+  const num = (id) => parseInt($(`#${prefix}${id}`, root).value, 10) || 0;
+  const h = (n) => {
+    const v = $(`#${prefix}h${n}`, root).value.trim();
+    if (v.includes("-")) return { num: 0, range: v };
+    return { num: v ? parseInt(v, 10) || 0 : 0, range: "" };
+  };
+  const str = (id) => ($(`#${prefix}${id}`, root).value || "").trim();
+  const h1 = h(1), h2 = h(2), h3 = h(3), h4 = h(4);
+  return {
+    jc: num("jc"), jmin: num("jmin"), jmax: num("jmax"),
+    s1: num("s1"), s2: num("s2"), s3: num("s3"), s4: num("s4"),
+    h1: h1.num, h1_range: h1.range, h2: h2.num, h2_range: h2.range,
+    h3: h3.num, h3_range: h3.range, h4: h4.num, h4_range: h4.range,
+    header_protection_key: str("hp"),
+    content_padding_addition: str("cpa"),
+    rekey_after_time: str("rat"), rekey_timeout: str("rtm"),
+    reject_after_time: str("rej"), keepalive_timeout: str("kat"),
+    max_handshake_attempts: str("mha"),
+    i1: str("i1"), i2: str("i2"), i3: str("i3"), i4: str("i4"), i5: str("i5"),
+    random_trailers: $(`#${prefix}rt`, root).checked,
+    disable_cookies: $(`#${prefix}dc`, root).checked,
+  };
+}
+
+// Генерация параметров выбранной версии на сервере (с сигнатурой для 1.5).
+async function generateAwgObfs(version) {
+  const r = await api("/api/vpn/awg/obfs/generate", {
+    method: "POST", body: { version },
+  });
+  return r.amnezia;
+}
+
+// Форма параметров обфускации AmneziaWG сервера.
+async function openVpnObfuscation(s) {
+  let a = s.amnezia;
+  if (!a) {
+    // Параметров ещё нет — сразу предлагаем последнюю версию.
+    try {
+      a = await generateAwgObfs("");
+    } catch (err) {
+      toast(err.message, "err");
+      return;
+    }
+  }
+  const body = el(`<div>
+    <div class="row">
+      <label class="small muted">Версия обфускации
+        <select id="vob-ver" class="peer-search">
+          ${AWG_VERSIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}
+        </select></label>
+      <button class="btn btn-sm" id="vob-gen" type="button">Сгенерировать случайные</button>
+    </div>
+    <div class="mt-14">${awgObfsFieldsHTML(a, "vob-")}</div>
   </div>`);
 
   openModal(`Обфускация — ${s.name}`, body, [
@@ -2724,12 +2824,7 @@ function openVpnObfuscation(s) {
       label: "Сохранить",
       primary: true,
       onClick: async (root) => {
-        const get = (id) => parseInt($(`#${id}`, root).value, 10) || 0;
-        const amnezia = {
-          jc: get("vob-jc"), jmin: get("vob-jmin"), jmax: get("vob-jmax"),
-          s1: get("vob-s1"), s2: get("vob-s2"),
-          h1: get("vob-h1"), h2: get("vob-h2"), h3: get("vob-h3"), h4: get("vob-h4"),
-        };
+        const amnezia = collectObfs(root, "vob-");
         if (amnezia.jmin > amnezia.jmax) { toast("Jmin не может быть больше Jmax", "err"); return; }
         try {
           await api(`/api/vpn-servers/${s.kind}/${encodeURIComponent(s.id)}`,
@@ -2743,7 +2838,15 @@ function openVpnObfuscation(s) {
       },
     },
   ]);
-  $("#vob-gen", body).addEventListener("click", () => fillObfsFields(body, genAmnezia()));
+  $("#vob-gen", body).addEventListener("click", async () => {
+    try {
+      const p = await generateAwgObfs($("#vob-ver", body).value);
+      fillObfsFields(body, "vob-", p);
+      toast("Параметры сгенерированы");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
 }
 
 // Форма нового сервера VPN.
@@ -2756,6 +2859,8 @@ function openVpnServerModal() {
     ${fld("vs-address", "Адрес и подсеть", "172.16.6.1/24", { help: "Адрес сервера в подсети клиентов" })}
     ${fld("vs-port", "UDP-порт", defaultPort, { type: "number", help: "Порт прослушивания сервера" })}
     ${fld("vs-mtu", "MTU", "", { type: "number", help: "Пусто — по умолчанию (1420)" })}
+    ${sel("vs-obfsver", "Версия обфускации (AmneziaWG)", "3.1", AWG_VERSIONS,
+      { help: "Параметры обфускации генерируются выбранной версии; по умолчанию последняя" })}
   </div>`);
 
   openModal("Новый сервер VPN", body, [
@@ -2771,6 +2876,7 @@ function openVpnServerModal() {
           address: $("#vs-address", root).value.trim(),
           listen_port: parseInt($("#vs-port", root).value, 10) || 0,
           mtu: parseInt($("#vs-mtu", root).value, 10) || 0,
+          obfs_version: $("#vs-obfsver", root).value,
         };
         if (!payload.id) { toast("Укажите имя интерфейса", "err"); return; }
         if (!payload.address) { toast("Укажите адрес сервера", "err"); return; }
@@ -5688,17 +5794,7 @@ function openVpnModal(tun, kind, forceNew) {
     ${kind === "awg" ? `
     <div class="addr-group mt-16">
       <div class="group-label">Обфускация (AmneziaWG)</div>
-      <div class="form-grid">
-        ${fld("v-jc", "Jc", a.jc, { type: "number" })}
-        ${fld("v-jmin", "Jmin", a.jmin, { type: "number" })}
-        ${fld("v-jmax", "Jmax", a.jmax, { type: "number" })}
-        ${fld("v-s1", "S1", a.s1, { type: "number" })}
-        ${fld("v-s2", "S2", a.s2, { type: "number" })}
-        ${fld("v-h1", "H1", a.h1, { type: "number" })}
-        ${fld("v-h2", "H2", a.h2, { type: "number" })}
-        ${fld("v-h3", "H3", a.h3, { type: "number" })}
-        ${fld("v-h4", "H4", a.h4, { type: "number" })}
-      </div>
+      <div class="mt-14">${awgObfsFieldsHTML(a, "v-")}</div>
     </div>` : ""}
 
     <div class="mt-16">
@@ -5739,17 +5835,7 @@ function openVpnModal(tun, kind, forceNew) {
   });
 
   const collect = () => {
-    const amnezia = kind === "awg" ? {
-      jc: parseInt($("#v-jc", body).value, 10) || 0,
-      jmin: parseInt($("#v-jmin", body).value, 10) || 0,
-      jmax: parseInt($("#v-jmax", body).value, 10) || 0,
-      s1: parseInt($("#v-s1", body).value, 10) || 0,
-      s2: parseInt($("#v-s2", body).value, 10) || 0,
-      h1: parseInt($("#v-h1", body).value, 10) || 0,
-      h2: parseInt($("#v-h2", body).value, 10) || 0,
-      h3: parseInt($("#v-h3", body).value, 10) || 0,
-      h4: parseInt($("#v-h4", body).value, 10) || 0,
-    } : null;
+    const amnezia = kind === "awg" ? collectObfs(body, "v-") : null;
 
     return {
       id: $("#v-id", body).value.trim(),

@@ -220,13 +220,14 @@ func (s *Server) wanIP() string {
 // handleVPNServerCreate — создание сервера VPN (новый конфиг с ListenPort).
 func (s *Server) handleVPNServerCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Kind       string             `json:"kind"`
-		ID         string             `json:"id"`
-		Name       string             `json:"name"`
-		Address    string             `json:"address"`
-		ListenPort int                `json:"listen_port"`
-		MTU        int                `json:"mtu"`
-		Amnezia    *vpn.AmneziaParams `json:"amnezia"` // параметры обфускации AWG
+		Kind        string             `json:"kind"`
+		ID          string             `json:"id"`
+		Name        string             `json:"name"`
+		Address     string             `json:"address"`
+		ListenPort  int                `json:"listen_port"`
+		MTU         int                `json:"mtu"`
+		Amnezia     *vpn.AmneziaParams `json:"amnezia"`      // параметры обфускации AWG
+		ObfsVersion string             `json:"obfs_version"` // версия генерации (1.0…3.1)
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -274,9 +275,15 @@ func (s *Server) handleVPNServerCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Kind == vpn.KindAWG {
 		// Без параметров обфускации AWG-сервер работает как обычный
 		// WireGuard, и конфиги клиентов уходят без обфускации.
+		// Генерируем выбранную версию (по умолчанию последнюю).
 		t.Amnezia = req.Amnezia
 		if t.Amnezia == nil {
-			t.Amnezia = vpn.GenerateAmnezia()
+			gen, err := vpn.GenerateAmneziaVersion(req.ObfsVersion)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			t.Amnezia = gen
 		}
 	}
 	if err := t.Save(req.Kind); err != nil {
@@ -543,4 +550,22 @@ func lanRulesEqual(a, b []firewall.VPNLANRule) bool {
 		}
 	}
 	return true
+}
+
+// handleAWGObfsGenerate — генерация параметров обфускации AWG выбранной
+// версии (1.0, 1.5, 2.0, 3.0, 3.1; пусто — последняя) для формы сервера.
+func (s *Server) handleAWGObfsGenerate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Version string `json:"version"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a, err := vpn.GenerateAmneziaVersion(req.Version)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"amnezia": a})
 }

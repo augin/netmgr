@@ -177,3 +177,41 @@ func TestClientConfDomainRouting(t *testing.T) {
 		t.Errorf("полный туннель должен покрывать пул:\n%s", conf)
 	}
 }
+
+func TestClientConfWithSignaturePackets(t *testing.T) {
+	serverPriv, _, err := vpn.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPriv, _, err := vpn.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun := &vpn.Tunnel{
+		ID: "awg1", Address: "192.0.2.1/24", PrivateKey: serverPriv,
+		ListenPort: 51820,
+		Amnezia: &vpn.AmneziaParams{
+			Jc: 4, Jmin: 40, Jmax: 80, S1: 15, S2: 20,
+			H1: 100, H2: 200, H3: 300, H4: 400,
+			I1: "<b 0x0102><r 8>", I3: "<b 0xdeadbeef>",
+		},
+	}
+	peer := vpn.Peer{PublicKey: "PUB", AllowedIPs: "192.0.2.2/32"}
+	mc := config.VPNClientMeta{Name: "tel", PrivateKey: clientPriv}
+	conf, err := clientConf(tun, peer, mc, false, "vpn.example.com", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Jc = 4", "Jmin = 40", "Jmax = 80", "S1 = 15", "S2 = 20",
+		"H1 = 100", "H2 = 200", "H3 = 300", "H4 = 400",
+		"I1 = <b 0x0102><r 8>", "I3 = <b 0xdeadbeef>",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("нет %q в .conf:\n%s", want, conf)
+		}
+	}
+	if strings.Contains(conf, "I2 = ") || strings.Contains(conf, "I4 = ") {
+		t.Errorf("пустые I-пакеты не должны писаться:\n%s", conf)
+	}
+}
