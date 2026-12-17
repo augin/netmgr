@@ -2,13 +2,35 @@
 
 /* ================= состояние ================= */
 
+// Сохранение небольших UI-настроек (выбранные вкладки) между
+// перезагрузками страницы.
+function prefGet(key, def) {
+  try {
+    const v = localStorage.getItem(key);
+    return v == null ? def : v;
+  } catch (e) {
+    return def;
+  }
+}
+
+function prefSet(key, value) {
+  try {
+    if (value == null || value === "") localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch (e) { /* localStorage недоступен */ }
+}
+
 const state = {
   user: null,
   csrf: null,
   activeJob: null,
   fwTab: "rules",
   routingTab: "nat",
-  vpnServerTab: null,
+  vpnTab: (() => {
+    const v = prefGet("netmgr.vpnTab", "wireguard");
+    return v === "awg" || v === "warp" ? v : "wireguard";
+  })(),
+  vpnServerTab: prefGet("netmgr.vpnServerTab", null),
   fircTab: "groups",
   fircSince: 0,
   fircLog: [],
@@ -1547,6 +1569,7 @@ function bindTabs() {
     b.addEventListener("click", () => {
       const t = b.getAttribute("data-vpntab");
       state.vpnTab = t === "awg" || t === "warp" ? t : "wireguard";
+      prefSet("netmgr.vpnTab", state.vpnTab);
       render();
     });
   });
@@ -2182,6 +2205,48 @@ function srvPayload(s, over) {
   }, over || {});
 }
 
+// Статус пира (используется и при отрисовке, и при фоновом обновлении).
+function peerStatusHTML(c) {
+  return c.disabled
+    ? '<span class="badge badge-warn">выключен</span>'
+    : c.online
+      ? '<span class="badge badge-up"><span class="dot"></span>ONLINE</span>'
+      : '<span class="badge badge-down">OFFLINE</span>';
+}
+
+// Строка таблицы клиентов сервера.
+function peerRowHTML(c) {
+  return `
+    <tr data-peer-row="${esc(c.seg)}" data-search="${esc(((c.name || "") + " " + (c.ip || "") + " " + (c.endpoint || "")).toLowerCase())}">
+      <td>
+        <div class="name-cell">
+          <label class="switch sm" title="${c.disabled ? "Включить клиента" : "Выключить клиента"}">
+            <input type="checkbox" data-peer-toggle="${esc(c.seg)}" ${c.disabled ? "" : "checked"}>
+            <span class="slider"></span>
+          </label>
+          <strong>${esc(c.name)}</strong>
+        </div>
+      </td>
+      <td data-peer-status>${peerStatusHTML(c)}</td>
+      <td>${c.ip
+        ? `<button class="cell-copy mono" data-copy-ip="${esc(c.ip)}" title="Скопировать IP ${esc(c.ip)}">${esc(c.ip)}</button>`
+        : '<span class="mono muted">—</span>'}</td>
+      <td class="mono" data-peer-endpoint>${esc(c.endpoint || "—")}</td>
+      <td class="mono" data-peer-rx>${esc(fmtBytes(c.rx))}</td>
+      <td class="mono" data-peer-tx>${esc(fmtBytes(c.tx))}</td>
+      <td data-peer-hs>${esc(peerHandshakeText(c.last_handshake))}</td>
+      <td>
+        <div class="row icon-actions">
+          <button class="btn-icon" data-peer-qr="${esc(c.seg)}" type="button" title="${c.has_conf ? "QR-код конфигурации" : "Приватный ключ клиента неизвестен"}" ${c.has_conf ? "" : "disabled"}>${SVG_QR}</button>
+          <button class="btn-icon" data-peer-copy="${esc(c.seg)}" type="button" title="${c.has_conf ? "Скопировать .conf" : "Приватный ключ клиента неизвестен"}" ${c.has_conf ? "" : "disabled"}>${SVG_COPY}</button>
+          <button class="btn-icon" data-peer-conf="${esc(c.seg)}" type="button" title="${c.has_conf ? "Скачать .conf" : "Приватный ключ клиента неизвестен"}" ${c.has_conf ? "" : "disabled"}>${SVG_DOWNLOAD}</button>
+          <button class="btn-icon" data-peer-edit="${esc(c.seg)}" type="button" title="Изменить">${SVG_PENCIL}</button>
+          <button class="btn-icon btn-icon-danger" data-peer-del="${esc(c.seg)}" type="button" title="Удалить">${SVG_DELETE}</button>
+        </div>
+      </td>
+    </tr>`;
+}
+
 // Карточка сервера VPN: заголовок со статусом, полоса статистики,
 // настройки доступа и таблица клиентов.
 function vpnServerCardHTML(s, ui) {
@@ -2197,42 +2262,7 @@ function vpnServerCardHTML(s, ui) {
     return `<th data-sort="${key}" class="sortable" title="Сортировать по «${label}»">${label} <span class="sort-ind">${arrow}</span></th>`;
   };
 
-  const rows = clients.map((c) => {
-    const status = c.disabled
-      ? '<span class="badge badge-warn">выключен</span>'
-      : c.online
-        ? '<span class="badge badge-up"><span class="dot"></span>ONLINE</span>'
-        : '<span class="badge badge-down">OFFLINE</span>';
-    return `
-    <tr data-search="${esc(((c.name || "") + " " + (c.ip || "") + " " + (c.endpoint || "")).toLowerCase())}">
-      <td>
-        <div class="name-cell">
-          <label class="switch sm" title="${c.disabled ? "Включить клиента" : "Выключить клиента"}">
-            <input type="checkbox" data-peer-toggle="${esc(c.seg)}" ${c.disabled ? "" : "checked"}>
-            <span class="slider"></span>
-          </label>
-          <strong>${esc(c.name)}</strong>
-        </div>
-      </td>
-      <td>${status}</td>
-      <td>${c.ip
-        ? `<button class="cell-copy mono" data-copy-ip="${esc(c.ip)}" title="Скопировать IP ${esc(c.ip)}">${esc(c.ip)}</button>`
-        : '<span class="mono muted">—</span>'}</td>
-      <td class="mono">${esc(c.endpoint || "—")}</td>
-      <td class="mono">${esc(fmtBytes(c.rx))}</td>
-      <td class="mono">${esc(fmtBytes(c.tx))}</td>
-      <td>${esc(peerHandshakeText(c.last_handshake))}</td>
-      <td>
-        <div class="row icon-actions">
-          <button class="btn-icon" data-peer-qr="${esc(c.seg)}" type="button" title="${c.has_conf ? "QR-код конфигурации" : "Приватный ключ клиента неизвестен"}" ${c.has_conf ? "" : "disabled"}>${SVG_QR}</button>
-          <button class="btn-icon" data-peer-copy="${esc(c.seg)}" type="button" title="${c.has_conf ? "Скопировать .conf" : "Приватный ключ клиента неизвестен"}" ${c.has_conf ? "" : "disabled"}>${SVG_COPY}</button>
-          <button class="btn-icon" data-peer-conf="${esc(c.seg)}" type="button" title="${c.has_conf ? "Скачать .conf" : "Приватный ключ клиента неизвестен"}" ${c.has_conf ? "" : "disabled"}>${SVG_DOWNLOAD}</button>
-          <button class="btn-icon" data-peer-edit="${esc(c.seg)}" type="button" title="Изменить">${SVG_PENCIL}</button>
-          <button class="btn-icon btn-icon-danger" data-peer-del="${esc(c.seg)}" type="button" title="Удалить">${SVG_DELETE}</button>
-        </div>
-      </td>
-    </tr>`;
-  }).join("");
+  const rows = clients.map(peerRowHTML).join("");
 
   // Доступ в LAN: доступные сегменты (ещё не выбранные).
   const selected = s.lan_access || [];
@@ -2249,7 +2279,7 @@ function vpnServerCardHTML(s, ui) {
           </label>
           <h2>${esc(s.name)}</h2>
           <span class="badge badge-accent">${esc(VPN_KIND_TITLES[s.kind] || s.kind)}</span>
-          ${s.up ? '<span class="badge badge-up"><span class="dot"></span>работает</span>' : '<span class="badge badge-down">остановлен</span>'}
+          <span id="vpnsrv-state" class="badge ${s.up ? "badge-up" : "badge-down"}">${s.up ? '<span class="dot"></span>работает' : "остановлен"}</span>
           ${s.boot ? '<span class="badge badge-up">при загрузке</span>' : ""}
         </div>
         <p class="vpn-meta">${metaBits.map((m) => `<span class="mono">${esc(m)}</span>`).join('<span class="muted"> · </span>')}
@@ -2265,10 +2295,10 @@ function vpnServerCardHTML(s, ui) {
     </div>
 
     <div class="vpn-stats">
-      <div class="vpn-stat"><span class="value mono">${esc(fmtBytes(s.rx))}</span><span class="label">RX</span></div>
-      <div class="vpn-stat"><span class="value mono">${esc(fmtBytes(s.tx))}</span><span class="label">TX</span></div>
-      <div class="vpn-stat"><span class="value">${s.online} / ${total}</span><span class="label">Клиенты</span>
-        ${s.online ? `<span class="sub">${s.online} онлайн</span>` : total ? '<span class="sub">нет активных</span>' : ""}</div>
+      <div class="vpn-stat"><span class="value mono" id="vpnsrv-rx">${esc(fmtBytes(s.rx))}</span><span class="label">RX</span></div>
+      <div class="vpn-stat"><span class="value mono" id="vpnsrv-tx">${esc(fmtBytes(s.tx))}</span><span class="label">TX</span></div>
+      <div class="vpn-stat"><span class="value" id="vpnsrv-clients">${s.online} / ${total}</span><span class="label">Клиенты</span>
+        <span class="sub" id="vpnsrv-clients-sub">${s.online ? `${s.online} онлайн` : total ? "нет активных" : ""}</span></div>
       <div class="vpn-stat"><span class="value mono">UDP :${s.listen_port}</span><span class="label">Listen</span></div>
     </div>
 
@@ -2332,7 +2362,7 @@ function vpnServerCardHTML(s, ui) {
 
     <div class="vpn-section">
       <div class="vpn-section-head">
-        <div class="vpn-section-title">Клиенты (${s.online} / ${total} онлайн)</div>
+        <div class="vpn-section-title" id="vpnsrv-clients-title">Клиенты (${s.online} / ${total} онлайн)</div>
         <div class="row">
           <input id="peer-search" class="peer-search" type="text" placeholder="Поиск..." autocomplete="off">
           <button class="btn btn-primary" id="peer-add" type="button">Добавить клиента</button>
@@ -2376,6 +2406,7 @@ async function renderVPNServers() {
   const srvKey = (s) => s.kind + ":" + s.id;
   if (!state.vpnServerTab || !servers.some((s) => srvKey(s) === state.vpnServerTab)) {
     state.vpnServerTab = servers.length ? srvKey(servers[0]) : null;
+    prefSet("netmgr.vpnServerTab", state.vpnServerTab);
   }
   const active = servers.find((s) => srvKey(s) === state.vpnServerTab) || null;
 
@@ -2405,7 +2436,7 @@ async function renderVPNServers() {
       ${servers.map((s) => `
         <button class="${active && srvKey(s) === state.vpnServerTab ? "active" : ""}"
           data-vpnsrv-tab="${esc(srvKey(s))}" type="button" title="${esc(s.name)}">
-          <span class="vpn-dot ${s.up ? "on" : ""}"></span>${esc(s.name || s.id)}
+          <span class="vpn-dot ${s.up ? "on" : ""}" data-vpnsrv-dot="${esc(srvKey(s))}"></span>${esc(s.name || s.id)}
         </button>`).join("")}
       <button class="tab-plus" id="vpnsrv-add" type="button" title="Добавить сервер VPN">+</button>
     </div>
@@ -2431,9 +2462,11 @@ async function renderVPNServers() {
   $$("[data-vpnsrv-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.vpnServerTab = btn.getAttribute("data-vpnsrv-tab");
+      prefSet("netmgr.vpnServerTab", state.vpnServerTab);
       render();
     });
   });
+  startVPNServersPolling();
   if (!active) return;
 
   const srvURL = `/api/vpn-servers/${active.kind}/${encodeURIComponent(active.id)}`;
@@ -2458,6 +2491,7 @@ async function renderVPNServers() {
       () => act(async () => {
         await api(vpnURL, { method: "DELETE" });
         state.vpnServerTab = null;
+        prefSet("netmgr.vpnServerTab", null);
       }, "Сервер удалён"));
   });
 
@@ -2639,6 +2673,98 @@ async function renderVPNServers() {
           "Клиент удалён"));
     });
   });
+}
+
+// Фоновое обновление страницы «Серверы VPN»: статусы сервера и пиров,
+// трафик и рукопожатия — раз в 5 с, без перерисовки страницы.
+let vpnSrvPollTimer = null;
+let vpnSrvPollBusy = false;
+
+function stopVPNServersPolling() {
+  if (vpnSrvPollTimer) {
+    clearInterval(vpnSrvPollTimer);
+    vpnSrvPollTimer = null;
+  }
+  vpnSrvPollBusy = false;
+}
+
+function startVPNServersPolling() {
+  stopVPNServersPolling();
+  vpnSrvPollTimer = setInterval(refreshVPNServersLive, 5000);
+}
+
+function setTextById(id, text) {
+  const node = document.getElementById(id);
+  if (node) node.textContent = text;
+}
+
+async function refreshVPNServersLive() {
+  if (vpnSrvPollBusy || document.hidden || location.hash !== "#/vpn-servers") return;
+  vpnSrvPollBusy = true;
+  try {
+    const data = await api("/api/vpn-servers");
+    if (location.hash !== "#/vpn-servers") return;
+    const servers = data.servers || [];
+
+    // Точки статуса на вкладках серверов.
+    $$("[data-vpnsrv-dot]").forEach((dot) => {
+      const key = dot.getAttribute("data-vpnsrv-dot");
+      const s = servers.find((x) => x.kind + ":" + x.id === key);
+      if (s) dot.classList.toggle("on", !!s.up);
+    });
+
+    const active = servers.find((s) => s.kind + ":" + s.id === state.vpnServerTab);
+    if (!active) return;
+
+    const toggle = document.getElementById("vpnsrv-toggle");
+    if (toggle && document.activeElement !== toggle) toggle.checked = !!active.up;
+    const restart = document.getElementById("vpnsrv-restart");
+    if (restart) restart.disabled = !active.up;
+    const stateBadge = document.getElementById("vpnsrv-state");
+    if (stateBadge) {
+      stateBadge.className = "badge " + (active.up ? "badge-up" : "badge-down");
+      stateBadge.innerHTML = active.up ? '<span class="dot"></span>работает' : "остановлен";
+    }
+
+    const total = (active.clients || []).length;
+    setTextById("vpnsrv-rx", fmtBytes(active.rx));
+    setTextById("vpnsrv-tx", fmtBytes(active.tx));
+    setTextById("vpnsrv-clients", `${active.online} / ${total}`);
+    setTextById("vpnsrv-clients-sub", active.online ? `${active.online} онлайн` : total ? "нет активных" : "");
+    setTextById("vpnsrv-clients-title", `Клиенты (${active.online} / ${total} онлайн)`);
+
+    const bySeg = new Map((active.clients || []).map((c) => [c.seg, c]));
+    $$("#peer-rows tr[data-peer-row]").forEach((tr) => {
+      const c = bySeg.get(tr.getAttribute("data-peer-row"));
+      if (!c) return;
+      const setCell = (sel, html) => {
+        const cell = tr.querySelector(sel);
+        if (cell) cell.innerHTML = html;
+      };
+      setCell("[data-peer-status]", peerStatusHTML(c));
+      setCell("[data-peer-endpoint]", esc(c.endpoint || "—"));
+      setCell("[data-peer-rx]", esc(fmtBytes(c.rx)));
+      setCell("[data-peer-tx]", esc(fmtBytes(c.tx)));
+      setCell("[data-peer-hs]", esc(peerHandshakeText(c.last_handshake)));
+      const chk = tr.querySelector("[data-peer-toggle]");
+      if (chk && document.activeElement !== chk) chk.checked = !c.disabled;
+      tr.setAttribute("data-search", ((c.name || "") + " " + (c.ip || "") + " " + (c.endpoint || "")).toLowerCase());
+    });
+
+    // Сохраняем текущий фильтр поиска после обновления строк.
+    const search = document.getElementById("peer-search");
+    if (search) {
+      const q = search.value.trim().toLowerCase();
+      $$("#peer-rows tr").forEach((tr) => {
+        const hay = tr.getAttribute("data-search");
+        tr.style.display = !q || (hay && hay.includes(q)) ? "" : "none";
+      });
+    }
+  } catch (e) {
+    /* временная ошибка сети — повторим на следующем тике */
+  } finally {
+    vpnSrvPollBusy = false;
+  }
 }
 
 // Форма настроек сервера (название, адрес, порт, MTU).
@@ -2884,6 +3010,7 @@ function openVpnServerModal() {
           const res = await api("/api/vpn-servers", { method: "POST", body: payload });
           closeModal();
           state.vpnServerTab = res.server.kind + ":" + res.server.id;
+          prefSet("netmgr.vpnServerTab", state.vpnServerTab);
           toast("Сервер создан — запустите его тумблером");
           render();
         } catch (err) {
@@ -5507,11 +5634,11 @@ async function checkVPNConnectivity(kind, id) {
     vpnConn[id] = { state: "fail", reason: err.message };
   }
   updateVpnConnCell(kind, id);
-  // Успешная проверка подняла рукопожатие — перерисуем страницу,
-  // чтобы колонка «Рукопожатие» тоже обновилась.
+  // Успешная проверка подняла рукопожатие — асинхронно обновим строки
+  // (рукопожатие, трафик, статус) без полной перерисовки страницы.
   if (vpnConn[id] && vpnConn[id].state === "ok" &&
-      state.vpnTab !== "warp" && location.hash === "#/vpn") {
-    render();
+      vpnConnPoll && vpnConnPoll.kind === kind) {
+    refreshVPNTunnelsLive();
   }
 }
 
@@ -5541,6 +5668,76 @@ function startVPNConnectivityPolling(kind, items) {
       checkVPNConnectivity(vpnConnPoll.kind, id);
     });
   }, 60000);
+}
+
+// Фоновое обновление таблицы туннелей (статус, рукопожатие, трафик)
+// раз в 5 с, без перерисовки страницы.
+let vpnTunnelsTimer = null;
+let vpnTunnelsPoll = null;
+let vpnTunnelsBusy = false;
+
+function stopVPNTunnelsPolling() {
+  if (vpnTunnelsTimer) {
+    clearInterval(vpnTunnelsTimer);
+    vpnTunnelsTimer = null;
+  }
+  vpnTunnelsPoll = null;
+  vpnTunnelsBusy = false;
+}
+
+function startVPNTunnelsPolling(kind) {
+  stopVPNTunnelsPolling();
+  vpnTunnelsPoll = { kind };
+  vpnTunnelsTimer = setInterval(refreshVPNTunnelsLive, 5000);
+}
+
+async function refreshVPNTunnelsLive() {
+  const poll = vpnTunnelsPoll;
+  if (!poll || vpnTunnelsBusy || document.hidden ||
+      location.hash !== "#/vpn" || state.vpnTab === "warp") return;
+  vpnTunnelsBusy = true;
+  try {
+    const [data, srvData] = await Promise.all([
+      api("/api/vpn/" + poll.kind),
+      api("/api/vpn-servers").catch(() => ({ servers: [] })),
+    ]);
+    if (!vpnTunnelsPoll || vpnTunnelsPoll.kind !== poll.kind ||
+        location.hash !== "#/vpn" || state.vpnTab === "warp") return;
+    const serverKeys = new Set((srvData.servers || []).map((s) => `${s.kind}:${s.id}`));
+    const items = (data.tunnels || []).filter((it) => !serverKeys.has(`${poll.kind}:${it.tunnel.id}`));
+    items.forEach((it, i) => {
+      const t = it.tunnel;
+      const st = it.status || {};
+      const chk = document.getElementById("vpn-toggle-" + t.id);
+      if (chk) {
+        if (document.activeElement !== chk) chk.checked = !!st.up;
+        chk.disabled = !data.available;
+      }
+      const upEl = document.getElementById("vpn-up-" + t.id);
+      if (upEl) {
+        upEl.innerHTML = st.up ? '<span class="badge badge-up"><span class="dot"></span>поднят</span>' : "";
+      }
+      setTextById("vpn-hs-" + t.id, handshakeText(st));
+      setTextById("vpn-traffic-" + t.id, trafficText(st));
+      const cell = document.getElementById("vpn-conn-" + t.id);
+      if (!st.up) {
+        delete vpnConn[t.id];
+        if (cell) cell.textContent = "—";
+        if (vpnConnPoll) vpnConnPoll.ids = vpnConnPoll.ids.filter((id) => id !== t.id);
+      } else if (vpnConnPoll) {
+        if (!vpnConnPoll.ids.includes(t.id)) vpnConnPoll.ids.push(t.id);
+        if (!vpnConn[t.id]) {
+          vpnConn[t.id] = { state: "checking" };
+          updateVpnConnCell(poll.kind, t.id);
+          setTimeout(() => checkVPNConnectivity(poll.kind, t.id), i * 180);
+        }
+      }
+    });
+  } catch (e) {
+    /* временная ошибка сети — повторим на следующем тике */
+  } finally {
+    vpnTunnelsBusy = false;
+  }
 }
 
 async function renderVPN() {
@@ -5591,10 +5788,10 @@ async function renderVPN() {
               const st = it.status || {};
               const peers = t.peers || [];
               return `
-              <tr>
+              <tr data-vpn-row="${esc(t.id)}">
                 <td>
                   <label class="switch">
-                    <input type="checkbox" data-vpn-toggle="${esc(t.id)}" ${st.up ? "checked" : ""} ${data.available ? "" : "disabled"}>
+                    <input type="checkbox" id="vpn-toggle-${esc(t.id)}" data-vpn-toggle="${esc(t.id)}" ${st.up ? "checked" : ""} ${data.available ? "" : "disabled"}>
                     <span class="slider"></span>
                   </label>
                 </td>
@@ -5603,14 +5800,14 @@ async function renderVPN() {
                   ${kind === "awg" ? ` <span class="vb ${(it.awg_version || "wg") !== "wg" ? "tone-accent" : "tone-dim"}">${esc(it.awg_version || "wg")}</span>` : ""}
                   ${isFullTunnel(t) ? ' <span class="badge badge-warn">полный туннель</span>' : ""}
                   ${t.table === "off" ? ' <span class="badge badge-accent">Table=off</span>' : ""}
-                  ${st.up ? ' <span class="badge badge-up"><span class="dot"></span>поднят</span>' : ""}
+                  <span id="vpn-up-${esc(t.id)}">${st.up ? '<span class="badge badge-up"><span class="dot"></span>поднят</span>' : ""}</span>
                 </td>
                 <td class="mono">${esc(t.id)}</td>
                 <td class="mono">${esc(t.address || "—")}</td>
                 <td>${peers.length}${peers.length ? `<div class="muted small">${esc((peers[0].endpoint || peers[0].allowed_ips || "").split(",")[0])}</div>` : ""}</td>
-                <td>${esc(handshakeText(st))}</td>
+                <td id="vpn-hs-${esc(t.id)}">${esc(handshakeText(st))}</td>
                 <td id="vpn-conn-${esc(t.id)}">${st.up ? vpnConnCellHTML(kind, t.id) : '—'}</td>
-                <td class="mono">${esc(trafficText(st))}</td>
+                <td class="mono" id="vpn-traffic-${esc(t.id)}">${esc(trafficText(st))}</td>
                 <td>${it.boot ? '<span class="badge badge-up">при загрузке</span>' : '<span class="badge badge-down">вручную</span>'}</td>
                 <td>
                   <div class="row">
@@ -5637,6 +5834,7 @@ async function renderVPN() {
 
   bindVpnConnCells($("#view"));
   startVPNConnectivityPolling(kind, items);
+  startVPNTunnelsPolling(kind);
 
   const findTunnel = (id) => {
     const item = items.find((it) => it.tunnel.id === id);
@@ -6327,6 +6525,8 @@ async function render() {
   stopAddonsPolling();
   stopFircMonitorPolling();
   stopVPNConnectivityPolling();
+  stopVPNTunnelsPolling();
+  stopVPNServersPolling();
   setChrome(true);
   const path = (location.hash || "#/dashboard").slice(1);
   const page = routes[path] || routes["/dashboard"];

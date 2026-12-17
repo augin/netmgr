@@ -1,3 +1,14 @@
+netmgr (1.0.94-1) unstable; urgency=medium
+
+  * Выбранные вкладки «VPN» (WireGuard/AWG/WARP) и «Серверы VPN»
+    сохраняются в localStorage и не сбрасываются на первую при
+    обновлении страницы.
+  * Статусы пиров и туннелей обновляются асинхронно раз в 5 секунд
+    (online/offline, endpoint, RX/TX, рукопожатие, статус сервера и
+    туннеля, проверка связи) без полной перерисовки страницы.
+
+ -- augin <augin@users.noreply.github.com>  Fri, 18 Dec 2026 10:00:00 +0300
+
 netmgr (1.0.93-1) unstable; urgency=medium
 
   * На странице «VPN» скрыты туннели, которые заведены как серверы VPN
