@@ -1,3 +1,10 @@
+netmgr (1.0.96-1) unstable; urgency=medium
+
+  * В таблице VPN-туннелей убран счётчик пиров: колонка «Пиры»
+    заменена на «Endpoint» и показывает только адрес пира.
+
+ -- augin <augin@users.noreply.github.com>  Fri, 18 Dec 2026 11:30:00 +0300
+
 netmgr (1.0.95-1) unstable; urgency=medium
 
   * Рукопожатие в таблицах пиров и VPN-туннелей отображается в формате

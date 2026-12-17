@@ -5801,7 +5801,7 @@ async function renderVPN() {
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th class="col-switch"></th><th>Имя</th><th>Интерфейс</th><th>Адрес</th><th>Пиры</th><th>Рукопожатие</th><th>Связь</th><th>Трафик RX / TX</th><th>Загрузка</th><th></th></tr>
+            <tr><th class="col-switch"></th><th>Имя</th><th>Интерфейс</th><th>Адрес</th><th>Endpoint</th><th>Рукопожатие</th><th>Связь</th><th>Трафик RX / TX</th><th>Загрузка</th><th></th></tr>
           </thead>
           <tbody>
             ${items.length ? items.map((it) => {
@@ -5825,7 +5825,7 @@ async function renderVPN() {
                 </td>
                 <td class="mono">${esc(t.id)}</td>
                 <td class="mono">${esc(t.address || "—")}</td>
-                <td>${peers.length}${peers.length ? `<div class="muted small">${esc((peers[0].endpoint || peers[0].allowed_ips || "").split(",")[0])}</div>` : ""}</td>
+                <td class="mono">${esc(peers.length ? (peers[0].endpoint || "—") : "—")}</td>
                 <td id="vpn-hs-${esc(t.id)}">${esc(handshakeText(st))}</td>
                 <td id="vpn-conn-${esc(t.id)}">${st.up ? vpnConnCellHTML(kind, t.id) : '—'}</td>
                 <td class="mono" id="vpn-traffic-${esc(t.id)}">${esc(trafficText(st))}</td>
