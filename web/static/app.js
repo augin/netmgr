@@ -5829,9 +5829,9 @@ async function renderVPN() {
                 <td class="mono" id="vpn-traffic-${esc(t.id)}">${esc(trafficText(st))}</td>
                 <td>${it.boot ? '<span class="badge badge-up">при загрузке</span>' : '<span class="badge badge-down">вручную</span>'}</td>
                 <td>
-                  <div class="row">
-                    <button class="btn btn-sm" data-vpn-edit="${esc(t.id)}" type="button" ${data.available ? "" : "disabled"}>Изменить</button>
-                    <button class="btn btn-sm btn-danger" data-vpn-del="${esc(t.id)}" type="button">Удалить</button>
+                  <div class="row icon-actions">
+                    <button class="btn-icon" data-vpn-edit="${esc(t.id)}" type="button" title="Изменить" ${data.available ? "" : "disabled"}>${SVG_PENCIL}</button>
+                    <button class="btn-icon btn-icon-danger" data-vpn-del="${esc(t.id)}" type="button" title="Удалить">${SVG_DELETE}</button>
                   </div>
                 </td>
               </tr>`;

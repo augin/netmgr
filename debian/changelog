@@ -1,3 +1,11 @@
+netmgr (1.0.100-1) unstable; urgency=medium
+
+  * В таблице VPN-туннелей кнопки «Изменить» и «Удалить» заменены
+    иконками (карандаш и корзина), как в awg-manager и в таблице
+    клиентов серверов.
+
+ -- augin <augin@users.noreply.github.com>  Fri, 18 Dec 2026 13:30:00 +0300
+
 netmgr (1.0.99-1) unstable; urgency=medium
 
   * На странице VPN убраны бейджи «полный туннель» и «Table=off» в
