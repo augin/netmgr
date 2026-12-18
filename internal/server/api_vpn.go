@@ -11,6 +11,7 @@ import (
 	"netmgr/internal/config"
 	"netmgr/internal/netif"
 	"netmgr/internal/vpn"
+	"netmgr/internal/warp"
 )
 
 // vpnStandardRe — стандартные имена интерфейсов туннелей (wg0, awg1):
@@ -176,11 +177,20 @@ func (s *Server) handleVPNDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	deletedTun, _ := vpn.Read(kind, id)
 	// Сначала опускаем туннель, если он поднят.
 	_, _ = vpn.Down(kind, id)
 	if err := vpn.Delete(kind, id); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// Удалённый туннель ProtonVPN: убираем host-маршрут к его серверу.
+	if deletedTun != nil && len(deletedTun.Peers) > 0 {
+		if a, _ := warp.LoadProton(); a != nil && a.Secrets.PrivateKey == deletedTun.PrivateKey && a.ViaIface != "" {
+			warp.ClearProtonRoute(a.ViaIface, deletedTun.Peers[0].Endpoint)
+			a.ViaIface = ""
+			_ = warp.SaveProton(a)
+		}
 	}
 	// Метаданные сервера VPN (если конфиг был сервером) — убираем
 	// и пересчитываем NAT-подсети.
@@ -261,6 +271,8 @@ func (s *Server) vpnSetState(w http.ResponseWriter, r *http.Request, up bool) {
 		// Рукопожатие ленивое: подталкиваем трафиком через интерфейс,
 		// чтобы панель сразу показала его после включения.
 		triggerTunnelHandshake(id)
+		// Если это внешний WARP для ProtonVPN — вернуть маршрут к серверу Proton.
+		s.reapplyProtonRoute()
 	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), action,
 		fmt.Sprintf("%s: %s", vpnKindName(kind), id))

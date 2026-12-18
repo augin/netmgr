@@ -18,12 +18,17 @@ type warpAPTargetView struct {
 	Name     string `json:"name"`
 	Endpoint string `json:"endpoint,omitempty"`
 	Up       bool   `json:"up"`
+	IsProton bool   `json:"is_proton,omitempty"`
 }
 
 // warpAPTargets — список WARP-туннелей для привязки профилей.
 // Серверные конфиги и обычные (не-WARP) туннели не предлагаются.
 func (s *Server) warpAPTargets() []warpAPTargetView {
 	out := []warpAPTargetView{}
+	protonPriv := ""
+	if pa, _ := warp.LoadProton(); pa != nil {
+		protonPriv = pa.Secrets.PrivateKey
+	}
 	for _, kind := range []string{vpn.KindAWG, vpn.KindWireGuard} {
 		tunnels, err := vpn.List(kind)
 		if err != nil {
@@ -33,7 +38,12 @@ func (s *Server) warpAPTargets() []warpAPTargetView {
 			if _, isSrv := s.cfg.VPNServers[config.VPNServerKey(kind, t.ID)]; isSrv {
 				continue
 			}
-			if !strings.HasPrefix(strings.ToUpper(t.Name), "WARP") && !strings.HasPrefix(t.ID, "warp") {
+			isProton := protonPriv != "" && t.PrivateKey == protonPriv
+			if !isProton && strings.HasPrefix(strings.ToLower(t.ID), "proton") {
+				isProton = true
+			}
+			isWarp := strings.HasPrefix(strings.ToUpper(t.Name), "WARP") || strings.HasPrefix(t.ID, "warp")
+			if !isWarp && !isProton {
 				continue
 			}
 			ep := ""
@@ -42,7 +52,7 @@ func (s *Server) warpAPTargets() []warpAPTargetView {
 			}
 			out = append(out, warpAPTargetView{
 				Kind: kind, ID: t.ID, Name: t.Name, Endpoint: ep,
-				Up: vpn.Status(kind, t.ID).Up,
+				Up: vpn.Status(kind, t.ID).Up, IsProton: isProton,
 			})
 		}
 	}

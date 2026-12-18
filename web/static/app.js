@@ -28,7 +28,7 @@ const state = {
   routingTab: "nat",
   vpnTab: (() => {
     const v = prefGet("netmgr.vpnTab", "wireguard");
-    return v === "awg" || v === "warp" ? v : "wireguard";
+    return v === "awg" || v === "warp" || v === "proton" ? v : "wireguard";
   })(),
   vpnServerTab: prefGet("netmgr.vpnServerTab", null),
   fircTab: "groups",
@@ -1568,7 +1568,7 @@ function bindTabs() {
   $$("[data-vpntab]").forEach((b) => {
     b.addEventListener("click", () => {
       const t = b.getAttribute("data-vpntab");
-      state.vpnTab = t === "awg" || t === "warp" ? t : "wireguard";
+      state.vpnTab = t === "awg" || t === "warp" || t === "proton" ? t : "wireguard";
       prefSet("netmgr.vpnTab", state.vpnTab);
       render();
     });
@@ -1593,11 +1593,12 @@ function routingTabs() {
 
 // Вкладки страницы «VPN».
 function vpnTabs() {
-  const wgActive = state.vpnTab !== "awg" && state.vpnTab !== "warp";
+  const wgActive = state.vpnTab !== "awg" && state.vpnTab !== "warp" && state.vpnTab !== "proton";
   return `<div class="tabs">
     <button class="${wgActive ? "active" : ""}" data-vpntab="wireguard" type="button">WireGuard</button>
     <button class="${state.vpnTab === "awg" ? "active" : ""}" data-vpntab="awg" type="button">AWG (AmneziaWG)</button>
     <button class="${state.vpnTab === "warp" ? "active" : ""}" data-vpntab="warp" type="button">WARP</button>
+    <button class="${state.vpnTab === "proton" ? "active" : ""}" data-vpntab="proton" type="button">ProtonVPN</button>
   </div>`;
 }
 
@@ -4792,7 +4793,7 @@ function loadWarpIfaces() {
   state.warpIfaces = [];
   api("/api/interfaces").then((d) => {
     state.warpIfaces = d.interfaces || [];
-    if (state.vpnTab === "warp" && location.hash === "#/vpn") render();
+    if (["warp", "proton"].includes(state.vpnTab) && location.hash === "#/vpn") render();
   }).catch(() => { /* список доподтянется при открытии диалога */ });
 }
 
@@ -6174,6 +6175,206 @@ async function renderWarpVPN() {
   });
 }
 
+/* ===== вкладка ProtonVPN ===== */
+let protonBusy = false;
+const protonUI = { replacing: false };
+
+function protonConfCount(raw) {
+  return String(raw || "")
+    .split(/(?=^\s*\[Interface\])/im)
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0).length;
+}
+
+function protonFormsHTML() {
+  return `<div class="proton-connect">
+    <div class="proton-block">
+      <h4>Бесплатный ProtonVPN через сторонний сервис</h4>
+      <div class="proton-disclaimer">
+        <p>Учётную запись выдаёт <span class="mono">warp-api.cfd</span> — сервер генератора proton-generation.github.io (Telegram: <a href="https://t.me/warp_1_1_1_1" target="_blank" rel="noopener noreferrer">t.me/warp_1_1_1_1</a>). Это не Proton AG и не netmgr. Исходный код сервиса закрыт, и кто им управляет, неизвестно.</p>
+        <p>Сервис создаёт временную учётную запись ProtonVPN и передаёт её сессию на сервер. Ключи туннеля создаются на сервере, а сертификат и список серверов запрашиваются напрямую у Proton.</p>
+        <p>Сервис видит, что с вашего адреса запросили учётную запись, и может в любой момент перестать работать. Такие учётные записи могут нарушать условия Proton, и Proton вправе их заблокировать.</p>
+        <p>Надёжнее использовать свою учётную запись Proton — раздел «Свои конфиги».</p>
+      </div>
+      <label class="proton-accept"><input type="checkbox" id="proton-accept">
+        <span>Понимаю и хочу использовать сторонний сервис</span></label>
+      <div><button class="btn btn-primary" id="proton-connect" type="button" disabled>Подключить</button></div>
+    </div>
+    <div class="proton-block">
+      <h4>Свои конфиги</h4>
+      <div class="muted small">Конфиги WireGuard из своей учётной записи Proton. Ключ берётся из первого конфига, серверы — из всех.</div>
+      <div class="proton-file-row">
+        <label class="small muted" for="proton-confs">Тексты .conf</label>
+        <span>
+          <input id="proton-files" class="proton-file-input" type="file" accept=".conf,.txt" multiple>
+          <label class="btn btn-sm" for="proton-files">Загрузить файлы</label>
+        </span>
+      </div>
+      <textarea id="proton-confs" class="proton-confs" rows="7" spellcheck="false" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.2.0.2/32&#10;&#10;[Peer]&#10;# NL-FREE#1&#10;PublicKey = ...&#10;Endpoint = ...:51820"></textarea>
+      <div><button class="btn" id="proton-import" type="button" disabled ${protonBusy ? "disabled" : ""}>Импортировать (0)</button></div>
+    </div>
+  </div>`;
+}
+
+async function renderProtonVPN() {
+  let data;
+  try {
+    data = await api("/api/proton");
+  } catch (err) {
+    $("#view").innerHTML = `${vpnTabs()}<div class="alert alert-err">${esc(err.message)}</div>`;
+    return;
+  }
+  const a = data.account;
+  const tun = data.tunnel;
+  const warpIfaces = data.warp_ifaces || [];
+  loadWarpIfaces();
+  const route = warpScanOpts.iface || "";
+
+  const actions = a ? `<div class="row">
+      ${a.source === "free" ? `<button class="btn btn-sm" id="proton-refresh" type="button" ${protonBusy ? "disabled" : ""}>Обновить</button>` : ""}
+      <button class="btn btn-sm" id="proton-ping" type="button" ${protonBusy ? "disabled" : ""}>Пинг</button>
+      <button class="btn btn-sm" id="proton-replace" type="button" ${protonBusy ? "disabled" : ""}>Заменить</button>
+      <button class="btn btn-sm btn-danger" id="proton-del" type="button" ${protonBusy || tun ? "disabled" : ""}
+        title="${tun ? "Сначала удалите туннель ProtonVPN" : "Удалить учётную запись ProtonVPN"}">Удалить</button>
+    </div>` : "";
+
+  const cert = a && a.source === "free" && a.cert_expires
+    ? `<span>Сертификат до ${esc(a.cert_expires)}</span>` : "";
+  const info = a ? `<div class="proton-info">
+      <span>${a.source === "free" ? "Free (сторонний сервис)" : "Свои конфиги"}</span>
+      <span class="mono" title="${esc(a.public_key || "")}">${esc((a.public_key || "").slice(0, 10))}…</span>
+      ${cert}
+      <span>Серверов: ${(a.servers || []).length}</span>
+    </div>` : "";
+
+  const forms = (!a || protonUI.replacing) ? protonFormsHTML() : "";
+
+  let viaDefault = "";
+  if (warpIfaces.some((w) => w.name === route)) viaDefault = route;
+  else if (warpIfaces.find((w) => w.up)) viaDefault = warpIfaces.find((w) => w.up).name;
+
+  const viaOpts = ['<option value="">Напрямую</option>'].concat(
+    warpIfaces.map((w) => `<option value="${esc(w.name)}" ${w.name === viaDefault ? "selected" : ""}>${esc(w.label || w.name)}${w.up ? "" : " (выключен)"}</option>`));
+  const createBar = !tun ? `<div class="proton-create-bar">
+      <label class="small muted">Через туннель WARP
+        <select id="proton-via" class="peer-search">${viaOpts.join("")}</select></label>
+      <label class="check proton-auto"><input type="checkbox" id="proton-autopilot" checked>
+        Включить автопилот</label>
+    </div>
+    <div class="muted small">Из России WireGuard к серверам Proton обычно режется — туннель через WARP обходит это.</div>`
+    : `<div class="muted small">Туннель «${esc(tun.name || tun.id)}» (${tun.up ? "поднят" : "выключен"}) работает с сервером <span class="mono">${esc(tun.endpoint || "—")}</span>. Выберите сервер, чтобы переключиться.</div>`;
+
+  const rows = ((a && a.servers) || []).map((srv) => {
+    const current = !!(tun && tun.endpoint === srv.endpoint);
+    const label = current ? "Текущий" : (tun ? "Переключить" : "Создать туннель");
+    return `<tr class="${current ? "proton-row-current" : ""}">
+      <td><div>${esc(srv.name)}</div><div class="mono muted small">${esc(srv.endpoint)}</div></td>
+      <td>${srv.country ? flagOf(srv.country) + " " : ""}${esc(srv.country || "—")}${srv.city ? ` · ${esc(srv.city)}` : ""}</td>
+      <td class="mono proton-num">${srv.load ? esc(srv.load) + "%" : "—"}</td>
+      <td class="mono proton-num">${srv.ping_ms ? esc(srv.ping_ms) + " ms" : "—"}</td>
+      <td class="proton-act"><button class="btn btn-sm" type="button" data-proton-use="${esc(srv.endpoint)}"
+        ${current || protonBusy ? "disabled" : ""}>${label}</button></td>
+    </tr>`;
+  }).join("");
+
+  const servers = a && !protonUI.replacing ? `
+    ${createBar}
+    <div class="table-wrap proton-table-wrap">
+      <table>
+        <thead><tr><th>Сервер</th><th>Страна</th><th class="proton-num">Нагрузка</th><th class="proton-num">Пинг</th><th></th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5" class="muted">Серверов нет — нажмите «Обновить»</td></tr>'}</tbody>
+      </table>
+    </div>` : "";
+
+  $("#view").innerHTML = `${vpnTabs()}
+    <div id="job-slot"></div>
+    <div class="panel">
+      <div class="panel-head">
+        <div><h2>ProtonVPN</h2>
+          <p>Туннели ProtonVPN: учётная запись Free или свои конфиги, список серверов и переключение</p></div>
+        ${actions}
+      </div>
+      <div class="proton-route-row">
+        <span class="muted small">Запросы к Proton идут маршрутом сканера: <strong>${esc(warpIfaceLabel(route))}</strong>. С WAN в России API и серверы Proton обычно недоступны — выберите туннель WARP.</span>
+        <button class="btn btn-sm" id="proton-route" type="button">Маршрут…</button>
+      </div>
+      ${info}
+      ${forms}
+      ${servers}
+    </div>`;
+
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
+  on("proton-route", openWarpRouteDialog);
+  if (a) {
+    on("proton-refresh", () => protonDo("/api/proton/refresh", { ifname: warpScanOpts.iface || "" }, "Серверы и сертификат обновлены"));
+    on("proton-ping", () => protonDo("/api/proton/ping", { ifname: warpScanOpts.iface || "" }, "Пинг измерен"));
+    on("proton-replace", () => { protonUI.replacing = !protonUI.replacing; render(); });
+    on("proton-del", () => {
+      confirmDialog("Удалить учётную запись ProtonVPN?", "Ключ и список серверов будут удалены с сервера.", () => {
+        protonDo("/api/proton/delete", {}, "Учётная запись ProtonVPN удалена");
+      });
+    });
+  }
+  const accChk = document.getElementById("proton-accept");
+  const connBtn = document.getElementById("proton-connect");
+  if (accChk && connBtn) {
+    accChk.addEventListener("change", () => { connBtn.disabled = !accChk.checked || protonBusy; });
+    connBtn.addEventListener("click", () => {
+      if (!accChk.checked) return;
+      protonDo("/api/proton/connect", { accept_third_party: true, ifname: warpScanOpts.iface || "" }, "ProtonVPN подключён");
+    });
+  }
+  const ta = document.getElementById("proton-confs");
+  const impBtn = document.getElementById("proton-import");
+  if (ta && impBtn) {
+    const syncCount = () => {
+      const n = protonConfCount(ta.value);
+      impBtn.textContent = `Импортировать (${n})`;
+      impBtn.disabled = n === 0 || protonBusy;
+    };
+    ta.addEventListener("input", syncCount);
+    const files = document.getElementById("proton-files");
+    if (files) files.addEventListener("change", async () => {
+      const texts = await Promise.all([...files.files].map((f) => f.text()));
+      ta.value = [ta.value.trim(), ...texts.map((t) => t.trim())].filter(Boolean).join("\n\n");
+      files.value = "";
+      syncCount();
+    });
+    impBtn.addEventListener("click", () => {
+      const confs = ta.value.split(/(?=^\s*\[Interface\])/im).map((c) => c.trim()).filter(Boolean);
+      if (!confs.length) return;
+      protonDo("/api/proton/import", { confs }, "Конфиги ProtonVPN импортированы");
+    });
+  }
+  $$("[data-proton-use]").forEach((btn) => btn.addEventListener("click", () => {
+    const endpoint = btn.getAttribute("data-proton-use");
+    const viaEl = document.getElementById("proton-via");
+    const autoEl = document.getElementById("proton-autopilot");
+    const body = { endpoint };
+    if (!tun) {
+      body.via_iface = viaEl ? viaEl.value : "";
+      body.enable_autopilot = !!(autoEl && autoEl.checked);
+    }
+    protonDo("/api/proton/tunnel", body, tun ? "Сервер ProtonVPN сменён" : "Туннель ProtonVPN создан");
+  }));
+}
+
+async function protonDo(path, body, okMsg) {
+  if (protonBusy) return;
+  protonBusy = true;
+  render();
+  try {
+    await api(path, { method: "POST", body: body || {} });
+    protonUI.replacing = false;
+    toast(okMsg);
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    protonBusy = false;
+    render();
+  }
+}
+
 /* ===== проверка связи через туннель (как в awg-manager) ===== */
 // vpnConn[id] = { state: "checking" | "ok" | "fail", ms, reason }
 const vpnConn = {};
@@ -6347,6 +6548,10 @@ async function refreshVPNTunnelsLive() {
 async function renderVPN() {
   if (state.vpnTab === "warp") {
     await renderWarpVPN();
+    return;
+  }
+  if (state.vpnTab === "proton") {
+    await renderProtonVPN();
     return;
   }
   const kind = state.vpnTab === "awg" ? "awg" : "wireguard";

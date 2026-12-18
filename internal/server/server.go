@@ -238,6 +238,8 @@ func (s *Server) Run() error {
 		log.Printf("внимание: не удалось применить DNS-настройки: %v", err)
 	}
 	defer s.resolver.Stop()
+	// ProtonVPN через WARP: восстановить host-маршрут к серверу Proton.
+	s.reapplyProtonRoute()
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -325,6 +327,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/warp/autopilot", authed(s.handleWarpAPPut))
 	mux.Handle("POST /api/warp/autopilot/stats/reset", authed(s.handleWarpAPStatsReset))
 	mux.Handle("DELETE /api/warp/autopilot/history", authed(s.handleWarpAPHistoryClear))
+	// ProtonVPN.
+	mux.Handle("GET /api/proton", authed(s.handleProtonGet))
+	mux.Handle("POST /api/proton/connect", authed(s.handleProtonConnect))
+	mux.Handle("POST /api/proton/import", authed(s.handleProtonImport))
+	mux.Handle("POST /api/proton/refresh", authed(s.handleProtonRefresh))
+	mux.Handle("POST /api/proton/ping", authed(s.handleProtonPing))
+	mux.Handle("POST /api/proton/delete", authed(s.handleProtonDelete))
+	mux.Handle("POST /api/proton/tunnel", authed(s.handleProtonTunnel))
 	mux.Handle("GET /api/addons", authed(s.handleAddonsList))
 	mux.Handle("POST /api/addons/{id}/install", authed(s.handleAddonInstall))
 	mux.Handle("POST /api/addons/{id}/remove", authed(s.handleAddonRemove))

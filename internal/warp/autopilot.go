@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -682,12 +683,20 @@ func (ap *Autopilot) recordSwapResult(ctx context.Context, id string, now time.T
 
 // evaluateAP проверяет результат trace по фильтрам профиля.
 func evaluateAP(tr APTrace, err error, f APFilters, tg bool, tgOK bool) (reason string, coloBad bool) {
+	return evaluateAPMode(tr, err, f, tg, tgOK, false)
+}
+
+// evaluateAPMode — как evaluateAP; для ProtonVPN не применяются правила
+// Cloudflare (исключённые colo, warp=on и Telegram), как в awg-manager.
+func evaluateAPMode(tr APTrace, err error, f APFilters, tg bool, tgOK bool, proton bool) (reason string, coloBad bool) {
 	if err != nil {
 		return "нет связи через туннель: " + err.Error(), false
 	}
-	for _, c := range f.ExcludeColos {
-		if strings.EqualFold(c, tr.Colo) {
-			return "узел переехал в запрещённый колокейшн " + tr.Colo, true
+	if !proton {
+		for _, c := range f.ExcludeColos {
+			if strings.EqualFold(c, tr.Colo) {
+				return "узел переехал в запрещённый колокейшн " + tr.Colo, true
+			}
 		}
 	}
 	if len(f.AllowedCountries) > 0 {
@@ -702,13 +711,13 @@ func evaluateAP(tr APTrace, err error, f APFilters, tg bool, tgOK bool) (reason 
 			return "страна выхода " + tr.Loc + " не из разрешённых", true
 		}
 	}
-	if tr.Warp != "" && tr.Warp != "on" && tr.Warp != "plus" {
+	if !proton && tr.Warp != "" && tr.Warp != "on" && tr.Warp != "plus" {
 		return "трафик идёт мимо WARP (warp=" + tr.Warp + ")", false
 	}
 	if f.MaxRttMs > 0 && tr.LatencyMs > f.MaxRttMs {
 		return fmt.Sprintf("задержка %d мс выше лимита %d мс", tr.LatencyMs, f.MaxRttMs), false
 	}
-	if f.RequireTelegram && tg && !tgOK {
+	if !proton && f.RequireTelegram && tg && !tgOK {
 		return "Telegram недоступен через туннель", false
 	}
 	return "", false
@@ -817,19 +826,34 @@ func telegramViaTunnel(ctx context.Context, iface string) bool {
 // checkOnce — одна проверка профиля и, при необходимости, автоподмена.
 func (ap *Autopilot) checkOnce(ctx context.Context, p APProfile, st *apWatchRun) {
 	now := time.Now()
-	acct, _ := Load()
-	if acct == nil {
-		ap.setWatch(ctx, p.ID, func(ws *APWatch) {
-			ws.State, ws.Message, ws.LastCheck, ws.Fails = APNoAccount, "зарегистрируйте учётную запись WARP", &now, 0
-		})
-		return
-	}
 	t, err := vpn.Read(p.TargetKind, p.TargetID)
 	if err != nil {
 		ap.setWatch(ctx, p.ID, func(ws *APWatch) {
 			ws.State, ws.Message, ws.LastCheck = APTargetMissing, "туннель не найден", &now
 		})
 		return
+	}
+	pa, _ := LoadProton()
+	isProton := pa != nil && pa.Secrets.PrivateKey != "" && t.PrivateKey == pa.Secrets.PrivateKey
+	if !isProton && strings.HasPrefix(strings.ToLower(t.ID), "proton") {
+		isProton = true
+	}
+	var acct *Account
+	if isProton {
+		if pa == nil {
+			ap.setWatch(ctx, p.ID, func(ws *APWatch) {
+				ws.State, ws.Message, ws.LastCheck, ws.Fails = APNoAccount, "подключите ProtonVPN", &now, 0
+			})
+			return
+		}
+	} else {
+		acct, _ = Load()
+		if acct == nil {
+			ap.setWatch(ctx, p.ID, func(ws *APWatch) {
+				ws.State, ws.Message, ws.LastCheck, ws.Fails = APNoAccount, "зарегистрируйте учётную запись WARP", &now, 0
+			})
+			return
+		}
 	}
 	if !vpn.Status(p.TargetKind, p.TargetID).Up {
 		st.fails = 0
@@ -840,16 +864,21 @@ func (ap *Autopilot) checkOnce(ctx context.Context, p APProfile, st *apWatchRun)
 		})
 		return
 	}
+	if isProton && pa.Source == ProtonSourceFree {
+		if merr := ProtonMaintain(ctx, pa.ViaIface); merr != nil && ctx.Err() == nil {
+			log.Printf("автопилот %s: продление ProtonVPN: %v", p.Name, merr)
+		}
+	}
 	tr, terr := traceViaTunnel(ctx, p.TargetID)
 	if ctx.Err() != nil {
 		return
 	}
-	reason, coloBad := evaluateAP(tr, terr, p.Filters, p.Filters.RequireTelegram, true)
-	if reason == "" && p.Filters.RequireTelegram {
+	reason, coloBad := evaluateAPMode(tr, terr, p.Filters, p.Filters.RequireTelegram, true, isProton)
+	if reason == "" && !isProton && p.Filters.RequireTelegram {
 		tg := telegramViaTunnel(ctx, p.TargetID)
 		reason, _ = evaluateAP(tr, nil, p.Filters, true, tg)
 	}
-	if coloBad {
+	if coloBad && !isProton {
 		time.Sleep(1500 * time.Millisecond)
 		if ctx.Err() != nil {
 			return
@@ -889,7 +918,129 @@ func (ap *Autopilot) checkOnce(ctx context.Context, p APProfile, st *apWatchRun)
 	if !trigger || (!st.nextSwap.IsZero() && now.Before(st.nextSwap)) {
 		return
 	}
+	if isProton {
+		ap.swapProton(ctx, p, pa, ep, reason, st)
+		return
+	}
 	ap.swap(ctx, p, acct, t, ep, reason, st)
+}
+
+// swapProton — смена сервера туннеля ProtonVPN: следующий подходящий
+// сервер из списка (страны — из фильтра профиля, быстрые выше) с проверкой
+// трафика после каждой попытки.
+func (ap *Autopilot) swapProton(ctx context.Context, p APProfile, pa *ProtonAccount, oldEp, reason string, st *apWatchRun) {
+	if !ap.swapMu.TryLock() {
+		ap.setWatch(ctx, p.ID, func(ws *APWatch) {
+			ws.State, ws.Message = APBackoff, "сканер занят — повтор на следующей проверке"
+		})
+		return
+	}
+	defer ap.swapMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	name := p.Name
+	ap.mu.Lock()
+	for _, cp := range ap.cfg.Profiles {
+		if cp.ID == p.ID && cp.Name != "" {
+			name = cp.Name
+		}
+	}
+	ap.mu.Unlock()
+	now := time.Now()
+	ap.setWatch(ctx, p.ID, func(ws *APWatch) {
+		ws.State, ws.Message = APSwapping, "смена сервера ProtonVPN: "+reason
+	})
+	ev := APSwapEvent{
+		At: now, ProfileID: p.ID, ProfileName: name, TargetKind: p.TargetKind, TargetID: p.TargetID,
+		Reason: reason, OldEndpoint: oldEp,
+	}
+	cands := make([]ProtonServer, 0, len(pa.Servers))
+	for _, srv := range pa.Servers {
+		if srv.Endpoint == oldEp {
+			continue
+		}
+		if len(p.Filters.AllowedCountries) > 0 {
+			ok := false
+			for _, c := range p.Filters.AllowedCountries {
+				if strings.EqualFold(c, srv.Country) {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
+		cands = append(cands, srv)
+	}
+	if len(cands) == 0 {
+		ap.finishSwap(ctx, p, ev, st, errors.New("в списке ProtonVPN нет другого подходящего сервера"), nil, true, false)
+		return
+	}
+	tries := len(cands)
+	if tries > 3 {
+		tries = 3
+	}
+	var lastErr error
+	swapped := false
+	for _, srv := range cands[:tries] {
+		if ctx.Err() != nil {
+			return
+		}
+		ev.NewEndpoint, ev.Loc, ev.PingMs = srv.Endpoint, srv.Country, srv.PingMs
+		cur, err := vpn.Read(p.TargetKind, p.TargetID)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(cur.Peers) == 0 {
+			cur.Peers = []vpn.Peer{{}}
+		}
+		prevEp := cur.Peers[0].Endpoint
+		cur.Peers[0].Endpoint = srv.Endpoint
+		cur.Peers[0].PublicKey = srv.PublicKey
+		if err := cur.Save(p.TargetKind); err != nil {
+			lastErr = err
+			continue
+		}
+		if pa.ViaIface != "" {
+			if err := ApplyProtonRoute(pa.ViaIface, srv.Endpoint); err != nil {
+				lastErr = err
+				continue
+			}
+			if prevEp != "" && prevEp != srv.Endpoint {
+				ClearProtonRoute(pa.ViaIface, prevEp)
+			}
+		}
+		if vpn.Status(p.TargetKind, p.TargetID).Up {
+			if err := vpn.ApplyLive(p.TargetKind, p.TargetID); err != nil {
+				_, _ = vpn.Down(p.TargetKind, p.TargetID)
+				if _, uerr := vpn.Up(p.TargetKind, p.TargetID); uerr != nil {
+					lastErr = uerr
+					continue
+				}
+			}
+		}
+		swapped = true
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(apVerifyDelay):
+		}
+		tr, terr := traceViaTunnel(ctx, p.TargetID)
+		if terr != nil {
+			lastErr = fmt.Errorf("%s: %w", srv.Name, terr)
+			continue
+		}
+		if r, _ := evaluateAPMode(tr, nil, p.Filters, false, true, true); r != "" {
+			lastErr = fmt.Errorf("%s: %s", srv.Name, r)
+			continue
+		}
+		ap.finishSwap(ctx, p, ev, st, nil, &tr, false, true)
+		return
+	}
+	ap.finishSwap(ctx, p, ev, st, lastErr, nil, false, swapped)
 }
 
 func firstEndpoint(t *vpn.Tunnel) string {

@@ -43,10 +43,13 @@ func newTestEnv(t *testing.T) *testEnv {
 	vpn.DirWireGuard = filepath.Join(dir, "wireguard")
 	vpn.DirAWG = filepath.Join(dir, "amneziawg")
 	oldAP := warp.AutopilotPath
+	oldProton := warp.ProtonPath
 	warp.AutopilotPath = filepath.Join(dir, "warp_autopilot.json")
+	warp.ProtonPath = filepath.Join(dir, "proton.json")
 	t.Cleanup(func() {
 		vpn.DirWireGuard, vpn.DirAWG = oldWG, oldAWG
 		warp.AutopilotPath = oldAP
+		warp.ProtonPath = oldProton
 	})
 
 	fakeNft := filepath.Join(dir, "nft")
