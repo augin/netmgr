@@ -5820,8 +5820,6 @@ async function renderVPN() {
                 <td>
                   <strong>${esc(t.name || t.id)}</strong>
                   ${kind === "awg" ? ` <span class="vb ${(it.awg_version || "wg") !== "wg" ? "tone-accent" : "tone-dim"}">${esc(it.awg_version || "wg")}</span>` : ""}
-                  ${isFullTunnel(t) ? ' <span class="badge badge-warn">полный туннель</span>' : ""}
-                  ${t.table === "off" ? ' <span class="badge badge-accent">Table=off</span>' : ""}
                   <span id="vpn-conn-${esc(t.id)}">${st.up ? vpnConnCellHTML(kind, t.id) : ""}</span>
                 </td>
                 <td class="mono">${esc(t.id)}</td>
