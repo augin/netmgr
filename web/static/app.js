@@ -5168,7 +5168,10 @@ async function openWarpReplaceDialog(endpoint) {
   }
   const opts = items.map((it, i) =>
     [String(i), `${it.t.name || it.t.id} (${it.kind})`]);
-  const body = el(`<div>${sel("wrep-tun", "Туннель", "0", opts,
+  // По умолчанию — туннель WARP (warp0), если он есть в списке.
+  const warpIdx = items.findIndex((it) => it.t.id === "warp0");
+  const defIdx = warpIdx >= 0 ? warpIdx : 0;
+  const body = el(`<div>${sel("wrep-tun", "Туннель", String(defIdx), opts,
     { help: "Endpoint первого пира будет заменён на " + endpoint + ", а обфускация туннеля — на активную" })}</div>`);
   openModal("Подменить узел", body, [
     { label: "Отмена", onClick: closeModal },
