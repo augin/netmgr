@@ -5259,13 +5259,610 @@ function openWarpImport() {
   ]);
 }
 
+/* ===== автопилот WARP: профили контроля и автоподмен ===== */
+const warpAp = {
+  saved: null,
+  draft: null,
+  dirty: false,
+  watch: [],
+  stats: [],
+  history: [],
+  targets: [],
+  expanded: {},
+};
+let warpApTimer = null;
+
+function warpApClone(v) { return JSON.parse(JSON.stringify(v)); }
+
+function warpApEmptyConfig() {
+  return { profile_mode: "single", active_profile_id: "", auto_rename: true, profiles: [] };
+}
+
+function warpApNewProfile(index) {
+  let id = "p-";
+  for (let i = 0; i < 12; i++) id += Math.floor(Math.random() * 16).toString(16);
+  return {
+    id,
+    name: `Профиль ${index}`,
+    enabled: false,
+    target_kind: "awg",
+    target_id: "",
+    check_interval_sec: 60,
+    fail_threshold: 2,
+    cooldown_sec: 120,
+    filters: {
+      protocol: "awg", exclude_colos: ["DME", "LED"],
+      allowed_countries: [], max_rtt_ms: 250, require_telegram: false,
+    },
+  };
+}
+
+function syncWarpApData(data, forceDraft) {
+  const cfg = (data && data.config) || warpApEmptyConfig();
+  warpAp.saved = warpApClone(cfg);
+  if (forceDraft || !warpAp.draft || !warpAp.dirty) warpAp.draft = warpApClone(cfg);
+  warpAp.watch = (data && data.watch) || [];
+  warpAp.stats = (data && data.stats) || [];
+  warpAp.history = (data && data.history) || [];
+  warpAp.targets = (data && data.targets) || [];
+}
+
+function markWarpApDirty() {
+  warpAp.dirty = true;
+  const bar = document.getElementById("wap-savebar");
+  if (bar) bar.classList.remove("hidden");
+}
+
+const WARP_AP_STATES = {
+  idle: ["выключен", "muted"],
+  ok: ["работает", "ok"],
+  degraded: ["деградация", "warn"],
+  swapping: ["подмена…", "info"],
+  backoff: ["пауза", "warn"],
+  no_account: ["нет аккаунта", "err"],
+  target_missing: ["туннель не найден", "err"],
+  target_stopped: ["туннель выключен", "muted"],
+  error: ["ошибка", "err"],
+};
+
+function warpApStateView(st) {
+  const v = WARP_AP_STATES[st] || WARP_AP_STATES.idle;
+  return { label: v[0], tone: v[1] };
+}
+
+function warpApFmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  return sameDay
+    ? d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    : d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+function warpApUptime(iso) {
+  if (!iso) return "—";
+  const start = new Date(iso).getTime();
+  if (!isFinite(start)) return "—";
+  let sec = Math.max(0, Math.floor((Date.now() - start) / 1000));
+  const d = Math.floor(sec / 86400);
+  sec -= d * 86400;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d} д ${h} ч`;
+  if (h > 0) return `${h} ч ${m} мин`;
+  if (m > 0) return `${m} мин`;
+  return `${sec} с`;
+}
+
+function warpApTargetOptions(p) {
+  const opts = ['<option value="">Выберите туннель…</option>'];
+  const cur = p.target_kind + ":" + p.target_id;
+  let found = false;
+  (warpAp.targets || []).forEach((t) => {
+    const key = t.kind + ":" + t.id;
+    if (key === cur) found = true;
+    opts.push(`<option value="${esc(key)}"${key === cur ? " selected" : ""}>${esc(t.name || t.id)} — ${esc(t.id)}${t.up ? "" : " (выключен)"}</option>`);
+  });
+  if (p.target_id && !found) {
+    opts.push(`<option value="${esc(cur)}" selected>${esc(p.target_id)} (не найден)</option>`);
+  }
+  return opts.join("");
+}
+
+function warpApChipListHTML(p, field, placeholder) {
+  const list = (p.filters && p.filters[field]) || [];
+  const chips = list.map((c) =>
+    `<span class="chip">${esc(c)}<button type="button" class="chip-x" data-wap-chip-del="${esc(field)}:${esc(c)}" data-wap-id="${esc(p.id)}" title="Убрать">×</button></span>`).join("");
+  return `<div class="wap-chips">${chips}<input class="chip-input" data-wap-chip-add="${esc(field)}" data-wap-id="${esc(p.id)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}"></div>`;
+}
+
+function warpApSampleLevel(s) {
+  if (!s.ok) return 8;
+  const ms = s.latency_ms || 0;
+  if (ms <= 20) return 2;
+  if (ms <= 80) return 3;
+  if (ms <= 150) return 4;
+  if (ms <= 300) return 5;
+  if (ms <= 600) return 6;
+  if (ms <= 1200) return 7;
+  return 8;
+}
+
+function warpApStatsHTML(ps, interval) {
+  if (!ps || !(ps.checks_total > 0 || ps.swaps_ok > 0 || ps.swaps_fail > 0 || (ps.samples || []).length)) {
+    return `<div class="wap-stats-wait">Ожидание первой контрольной проверки (интервал ${interval} с)…</div>`;
+  }
+  const sla = ps.checks_total > 0 ? Math.round(ps.checks_ok * 100 / ps.checks_total) : 100;
+  const slaTone = sla >= 97 ? "ok" : sla >= 85 ? "warn" : "err";
+  const samples = ps.samples || [];
+  const tail = samples.slice(-20);
+  const pad = Array(Math.max(0, 20 - tail.length)).fill(null);
+  const bars = pad.concat(tail).map((s) => {
+    if (!s) return '<span class="wap-spark-slot"></span>';
+    const lvl = warpApSampleLevel(s);
+    const tone = !s.ok ? "fail" : (s.swapped ? "swap" : "");
+    const title = `${warpApFmtTime(s.at)} · ${!s.ok ? (s.reason || "сбой") : ((s.latency_ms || 0) + " мс" + (s.colo ? " · " + s.colo : ""))}${s.swapped ? " · подмена" : ""}`;
+    return `<span class="wap-spark-slot"><span class="wap-bar lv${lvl} ${tone}" title="${esc(title)}"></span></span>`;
+  }).join("");
+  const coloEntries = Object.entries(ps.colos || {}).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const coloTotal = Object.values(ps.colos || {}).reduce((a, b) => a + b, 0);
+  const coloChips = coloEntries.length
+    ? `<div class="wap-colo-dist"><span class="wap-muted-label">Дата-центры</span>${coloEntries.map(([c, n]) =>
+        `<span class="wap-colo-chip" title="${esc(c)}: ${n} из ${coloTotal}"><b class="mono">${esc(c)}</b><span class="muted">${Math.round(n * 100 / coloTotal)}%</span></span>`).join("")}</div>`
+    : "";
+  return `<div class="wap-stats">
+    <div class="wap-kpis">
+      <div class="wap-kpi" title="Успешных проверок: ${ps.checks_ok || 0} из ${ps.checks_total || 0} (сбоев: ${ps.checks_fail || 0})">
+        <span class="wap-kpi-label">Успешность</span>
+        <span class="wap-kpi-val mono ${slaTone}">${sla}%</span>
+        <span class="wap-kpi-sub">${ps.checks_ok || 0}/${ps.checks_total || 0} ок</span>
+      </div>
+      <div class="wap-kpi" title="Задержка HTTP trace внутри туннеля">
+        <span class="wap-kpi-label">Ср. пинг</span>
+        <span class="wap-kpi-val mono">${ps.avg_latency_ms ? ps.avg_latency_ms + " мс" : "—"}</span>
+        <span class="wap-kpi-sub mono">${ps.min_latency_ms && ps.max_latency_ms ? ps.min_latency_ms + "–" + ps.max_latency_ms + " мс" : "нет замеров"}</span>
+      </div>
+      <div class="wap-kpi" title="Автоподмен: успешно ${ps.swaps_ok || 0}, ошибок ${ps.swaps_fail || 0}">
+        <span class="wap-kpi-label">Подмен</span>
+        <span class="wap-kpi-val mono">${ps.swaps_ok || 0}${ps.swaps_fail ? ` <span class="wap-kpi-err">+${ps.swaps_fail} ош.</span>` : ""}</span>
+        <span class="wap-kpi-sub">${ps.checks_fail ? `сбоев: ${ps.checks_fail}` : "без сбоев"}</span>
+      </div>
+      <div class="wap-kpi" title="Время на текущем узле">
+        <span class="wap-kpi-label">На узле</span>
+        <span class="wap-kpi-val mono">${warpApUptime(ps.endpoint_since || ps.started_at)}</span>
+        <span class="wap-kpi-sub">${ps.started_at ? "с " + warpApFmtTime(ps.started_at) : "сессия"}</span>
+      </div>
+    </div>
+    <div class="wap-spark-block">
+      <div class="wap-spark-head">
+        <span class="wap-muted-label">Лента проверок${samples.length ? ` (${samples.length})` : ""}</span>
+        <button class="btn btn-sm" type="button" data-wap-stats-reset="${esc(ps.profile_id || "")}" title="Сбросить статистику профиля">Сбросить</button>
+      </div>
+      <div class="wap-spark" role="img" aria-label="Лента проверок">${bars}</div>
+      ${coloChips}
+    </div>
+  </div>`;
+}
+
+function warpApEditorHTML(p) {
+  const f = p.filters || {};
+  return `<div class="wap-editor">
+    <div class="wap-editor-top">
+      <label class="wap-fld wap-fld-wide"><span>Название</span>
+        <input class="peer-search" data-wap-field="name" data-wap-id="${esc(p.id)}" value="${esc(p.name || "")}" maxlength="64" autocomplete="off"></label>
+      <label class="wap-fld wap-fld-wide"><span>Туннель WARP</span>
+        <select class="peer-search" data-wap-field="target" data-wap-id="${esc(p.id)}">${warpApTargetOptions(p)}</select></label>
+      <label class="wap-fld"><span>Интервал, с</span>
+        <input class="peer-search input-sm mono" type="number" min="15" max="86400" data-wap-field="check_interval_sec" data-wap-id="${esc(p.id)}" value="${p.check_interval_sec}"></label>
+      <label class="wap-fld"><span>Порог сбоев</span>
+        <input class="peer-search input-sm mono" type="number" min="1" max="100" data-wap-field="fail_threshold" data-wap-id="${esc(p.id)}" value="${p.fail_threshold}"></label>
+      <label class="wap-fld"><span>Пауза, с</span>
+        <input class="peer-search input-sm mono" type="number" min="1" max="86400" data-wap-field="cooldown_sec" data-wap-id="${esc(p.id)}" value="${p.cooldown_sec}" title="Минимум между автоподменами"></label>
+    </div>
+    <div class="wap-filters">
+      <div class="wap-fld">
+        <span>Протокол проверки</span>
+        <div class="seg">
+          <button type="button" data-wap-proto="awg" data-wap-id="${esc(p.id)}" class="${(f.protocol || "awg") === "awg" ? "active" : ""}">AmneziaWG</button>
+          <button type="button" data-wap-proto="wg" data-wap-id="${esc(p.id)}" class="${f.protocol === "wg" ? "active" : ""}">WireGuard</button>
+        </div>
+      </div>
+      <div class="wap-fld wap-fld-wide">
+        <span>Исключить дата-центры</span>
+        ${warpApChipListHTML(p, "exclude_colos", "Код IATA, Enter…")}
+      </div>
+      <div class="wap-fld wap-fld-wide">
+        <span>Страны выхода (ISO)</span>
+        ${warpApChipListHTML(p, "allowed_countries", "DE, FI…")}
+      </div>
+      <label class="wap-fld"><span>Макс. пинг, мс</span>
+        <input class="peer-search input-sm mono" type="number" min="0" max="10000" data-wap-field="max_rtt_ms" data-wap-id="${esc(p.id)}" value="${f.max_rtt_ms || 0}" title="0 — без ограничения"></label>
+      <label class="check wap-tg-check"><input type="checkbox" data-wap-field="require_telegram" data-wap-id="${esc(p.id)}" ${f.require_telegram ? "checked" : ""}> Проверять Telegram</label>
+    </div>
+  </div>`;
+}
+
+function warpApProfileHTML(p, idx, watchMap, statsMap) {
+  const w = watchMap.get(p.id) || { state: "idle" };
+  const view = warpApStateView(w.state);
+  const tgt = (warpAp.targets || []).find((t) => t.kind === p.target_kind && t.id === p.target_id);
+  const targetPill = tgt
+    ? `<span class="wap-target">${esc(tgt.name || tgt.id)} <span class="mono muted">${esc(tgt.iface || tgt.id)}</span></span>`
+    : p.target_id
+      ? `<span class="wap-target warn">${esc(p.target_id)} <span class="muted">не найден</span></span>`
+      : '<span class="wap-target warn">туннель не выбран</span>';
+  const trace = w.trace;
+  const ep = w.endpoint || (tgt && tgt.endpoint) || "";
+  let live;
+  if (p.enabled && trace && trace.latency_ms > 0) {
+    const tone = trace.latency_ms < 100 ? "ok" : trace.latency_ms < 150 ? "warn" : trace.latency_ms < 220 ? "high" : "err";
+    live = `<span class="wap-ms ${tone} mono">${trace.latency_ms} мс</span>` +
+      (trace.colo ? `<span class="wap-colo mono">${esc(trace.colo)}</span>` : "") +
+      (trace.loc ? `<span class="wap-loc">${flagOf(trace.loc)} ${esc(trace.loc)}</span>` : "") +
+      (trace.warp ? `<span class="muted mono">warp=${esc(trace.warp)}</span>` : "");
+  } else {
+    const lbl = p.enabled && w.state === "idle" ? "ожидание" : view.label;
+    live = `<span class="wap-state ${view.tone}"><span class="wap-led ${view.tone}"></span>${esc(lbl)}</span>`;
+  }
+  const facts = [
+    `Проверка <strong>${p.check_interval_sec} с</strong>`,
+    `Порог <strong>${p.fail_threshold}</strong>`,
+    `Пауза <strong>${p.cooldown_sec} с</strong>`,
+  ];
+  const f = p.filters || {};
+  if ((f.exclude_colos || []).length) facts.push(`Искл.: <span class="mono">${esc(f.exclude_colos.join(", "))}</span>`);
+  if ((f.allowed_countries || []).length) facts.push(`ISO: <span class="mono">${esc(f.allowed_countries.join(", "))}</span>`);
+  if (w.fails > 0) facts.push(`<span class="wap-warn-text">сбоев подряд: ${w.fails}</span>`);
+  if (w.message) facts.push(`<span class="wap-warn-text">${esc(w.message)}</span>`);
+  if (w.next_swap_after && new Date(w.next_swap_after).getTime() > Date.now()) {
+    facts.push(`<span class="muted">пауза до ${esc(warpApFmtTime(w.next_swap_after))}</span>`);
+  }
+  if (w.last_check) facts.push(`<span class="muted">проверен ${esc(warpApFmtTime(w.last_check))}</span>`);
+  const expanded = warpAp.expanded[p.id] !== undefined ? warpAp.expanded[p.id] : !p.target_id;
+  const ps = statsMap.get(p.id);
+  const statsBlock = (p.enabled || (ps && (ps.checks_total || ps.swaps_ok || ps.swaps_fail)))
+    ? warpApStatsHTML(ps, p.check_interval_sec) : "";
+  return `<div class="wap-profile ${p.enabled ? "enabled" : ""}" data-wap-profile="${esc(p.id)}">
+    <div class="wap-tel">
+      <div class="wap-tel-left">
+        <div class="wap-title-line">
+          <span class="wap-led ${p.enabled ? view.tone : "muted"}" title="${esc(view.label)}"></span>
+          <span class="wap-name">${esc(p.name || "Без имени")}</span>
+          ${targetPill}
+          ${ep ? `<span class="wap-ep mono">${esc(ep)}</span>` : ""}
+        </div>
+        <div class="wap-live-line">${p.enabled ? live : `<span class="wap-state muted"><span class="wap-led muted"></span>${esc(view.label)}</span>`}</div>
+      </div>
+      <div class="wap-controls">
+        <label class="switch sm" title="${p.enabled ? "Выключить профиль" : "Включить профиль"}">
+          <input type="checkbox" data-wap-en="${esc(p.id)}" ${p.enabled ? "checked" : ""}>
+          <span class="slider"></span>
+        </label>
+        <button class="btn-icon btn-icon-danger" type="button" data-wap-del="${esc(p.id)}" title="Удалить профиль">${SVG_DELETE}</button>
+      </div>
+    </div>
+    <div class="wap-summary">
+      <div class="wap-facts">${facts.map((x) => `<span>${x}</span>`).join('<span class="wap-dot">·</span>')}</div>
+      ${p.target_id ? `<button class="btn btn-sm" type="button" data-wap-cfg="${esc(p.id)}">${expanded ? "Свернуть" : "Настроить"} ▾</button>` : ""}
+    </div>
+    ${statsBlock}
+    ${expanded ? warpApEditorHTML(p) : ""}
+  </div>`;
+}
+
+function warpApHistoryHTML() {
+  const hist = (warpAp.history || []).slice().reverse();
+  const items = hist.map((ev) => {
+    const when = warpApFmtTime(ev.at);
+    const okBadge = ev.ok
+      ? '<span class="badge badge-up">ok</span>'
+      : `<span class="badge badge-err" title="${esc(ev.error || "")}">ошибка</span>`;
+    const meta = [
+      ev.colo ? `<span class="mono">${esc(ev.colo)}</span>` : "",
+      ev.loc ? `<span>${flagOf(ev.loc)} ${esc(ev.loc)}</span>` : "",
+      ev.ping_ms > 0 ? `<span class="muted">${ev.ping_ms} мс</span>` : "",
+    ].filter(Boolean).join(" ");
+    return `<div class="wap-ev">
+      <span class="wap-led ${ev.ok ? "ok" : "err"}"></span>
+      <div class="wap-ev-main">
+        <div class="wap-ev-top">
+          <span class="wap-ev-prof">${esc(ev.profile_name || ev.profile_id || "—")}</span>
+          <span class="wap-ev-reason">${esc(ev.reason || "")}</span>
+          <span class="wap-ev-time mono">${esc(when)}</span>
+        </div>
+        <div class="wap-ev-bottom">
+          <span class="wap-ev-ep mono"><span class="muted">${esc(ev.old_endpoint || "—")}</span> → <span>${esc(ev.new_endpoint || "—")}</span></span>
+          <span class="wap-ev-meta">${meta} ${okBadge}</span>
+        </div>
+        ${!ev.ok && ev.error ? `<div class="wap-ev-err">${esc(ev.error)}</div>` : ""}
+      </div>
+    </div>`;
+  }).join("");
+  return `<div class="wap-history">
+    <div class="wap-history-head">
+      <div class="wap-history-title"><strong>Последние автоподмены</strong>${hist.length ? ` <span class="badge badge-down">${hist.length}</span>` : ""}</div>
+      ${hist.length ? '<button class="btn btn-sm" type="button" data-wap-history-clear title="Очистить журнал">Очистить</button>' : '<span class="muted small">Пока не было</span>'}
+    </div>
+    ${hist.length ? `<div class="wap-history-list">${items}</div>` : ""}
+  </div>`;
+}
+
+function warpApCardHTML() {
+  const cfg = warpAp.draft || warpApEmptyConfig();
+  const watchMap = new Map((warpAp.watch || []).map((w) => [w.profile_id, w]));
+  const statsMap = new Map((warpAp.stats || []).map((s) => [s.profile_id, s]));
+  const profiles = cfg.profiles || [];
+  const list = profiles.length
+    ? profiles.map((p, i) => warpApProfileHTML(p, i, watchMap, statsMap)).join("")
+    : `<div class="wap-empty">
+        <p class="muted small">Профилей пока нет — добавьте профиль и привяжите WARP-туннель для автоматического контроля связи.</p>
+        <button class="btn btn-primary btn-sm" type="button" data-wap-add>Создать профиль</button>
+      </div>`;
+  return `<div class="panel wap-panel" id="warp-autopilot">
+    <div class="panel-head">
+      <div><h2>Автопилот</h2>
+        <p>Следит за туннелями WARP и сам подменяет узел при деградации или смене локации</p></div>
+      <div class="row">
+        <div class="seg" role="group" aria-label="Режим профилей автопилота">
+          <button type="button" data-wap-mode="single" class="${cfg.profile_mode !== "multi" ? "active" : ""}">Один активный</button>
+          <button type="button" data-wap-mode="multi" class="${cfg.profile_mode === "multi" ? "active" : ""}">Несколько</button>
+        </div>
+        <button class="btn btn-sm" type="button" data-wap-add>+ Профиль</button>
+      </div>
+    </div>
+    <div class="wap-prefs">
+      <label class="check"><input type="checkbox" id="wap-autorename" ${cfg.auto_rename !== false ? "checked" : ""}>
+        Переименовывать туннель под локацию (HEL, FRA…) при смене endpoint</label>
+    </div>
+    <div class="wap-profiles">${list}</div>
+    <div class="wap-savebar ${warpAp.dirty ? "" : "hidden"}" id="wap-savebar">
+      <span class="wap-dirty">Есть несохранённые изменения</span>
+      <div class="row">
+        <button class="btn btn-sm" type="button" data-wap-discard>Сбросить</button>
+        <button class="btn btn-primary btn-sm" type="button" data-wap-save>Сохранить</button>
+      </div>
+    </div>
+    ${warpApHistoryHTML()}
+  </div>`;
+}
+
+function warpApFindProfile(id) {
+  return ((warpAp.draft && warpAp.draft.profiles) || []).find((p) => p.id === id) || null;
+}
+
+function warpApApplySingleMode() {
+  const cfg = warpAp.draft;
+  if (!cfg || cfg.profile_mode !== "single") return;
+  const active = (cfg.profiles || []).find((p) => p.id === cfg.active_profile_id && p.enabled) ||
+    (cfg.profiles || []).find((p) => p.enabled);
+  (cfg.profiles || []).forEach((p) => { p.enabled = active ? p === active : false; });
+  cfg.active_profile_id = active ? active.id : "";
+}
+
+function bindWarpAutopilot(root) {
+  if (!root) return;
+
+  root.querySelectorAll("[data-wap-add]").forEach((b) => b.addEventListener("click", () => {
+    const cfg = warpAp.draft || warpApEmptyConfig();
+    warpAp.draft = cfg;
+    const p = warpApNewProfile((cfg.profiles || []).length + 1);
+    cfg.profiles = cfg.profiles || [];
+    cfg.profiles.push(p);
+    warpAp.expanded[p.id] = true;
+    warpAp.dirty = true;
+    render();
+  }));
+
+  root.querySelectorAll("[data-wap-mode]").forEach((b) => b.addEventListener("click", () => {
+    const cfg = warpAp.draft;
+    if (!cfg) return;
+    cfg.profile_mode = b.getAttribute("data-wap-mode") === "multi" ? "multi" : "single";
+    warpApApplySingleMode();
+    warpAp.dirty = true;
+    render();
+  }));
+
+  const auto = document.getElementById("wap-autorename");
+  if (auto) auto.addEventListener("change", () => {
+    if (!warpAp.draft) return;
+    warpAp.draft.auto_rename = auto.checked;
+    markWarpApDirty();
+  });
+
+  root.querySelectorAll("[data-wap-en]").forEach((chk) => chk.addEventListener("change", () => {
+    const cfg = warpAp.draft;
+    const p = cfg && cfg.profiles.find((x) => x.id === chk.getAttribute("data-wap-en"));
+    if (!p) return;
+    p.enabled = chk.checked;
+    if (cfg.profile_mode !== "multi") {
+      cfg.active_profile_id = p.enabled ? p.id : "";
+      warpApApplySingleMode();
+    }
+    warpAp.dirty = true;
+    render();
+  }));
+
+  root.querySelectorAll("[data-wap-del]").forEach((b) => b.addEventListener("click", () => {
+    const id = b.getAttribute("data-wap-del");
+    const p = warpApFindProfile(id);
+    if (!p) return;
+    confirmDialog("Удалить профиль?", `Профиль «${p.name || id}» будет удалён после сохранения.`, () => {
+      const cfg = warpAp.draft;
+      cfg.profiles = cfg.profiles.filter((x) => x.id !== id);
+      if (cfg.active_profile_id === id) cfg.active_profile_id = "";
+      delete warpAp.expanded[id];
+      warpApApplySingleMode();
+      warpAp.dirty = true;
+      render();
+    });
+  }));
+
+  root.querySelectorAll("[data-wap-cfg]").forEach((b) => b.addEventListener("click", () => {
+    const id = b.getAttribute("data-wap-cfg");
+    const p = warpApFindProfile(id);
+    if (!p) return;
+    const cur = warpAp.expanded[id] !== undefined ? warpAp.expanded[id] : !p.target_id;
+    warpAp.expanded[id] = !cur;
+    render();
+  }));
+
+  root.querySelectorAll("[data-wap-proto]").forEach((b) => b.addEventListener("click", () => {
+    const p = warpApFindProfile(b.getAttribute("data-wap-id"));
+    if (!p) return;
+    p.filters = p.filters || {};
+    p.filters.protocol = b.getAttribute("data-wap-proto") === "wg" ? "wg" : "awg";
+    warpAp.dirty = true;
+    render();
+  }));
+
+  root.querySelectorAll("[data-wap-chip-del]").forEach((b) => b.addEventListener("click", () => {
+    const p = warpApFindProfile(b.getAttribute("data-wap-id"));
+    if (!p) return;
+    const raw = b.getAttribute("data-wap-chip-del") || "";
+    const i = raw.indexOf(":");
+    const field = raw.slice(0, i), val = raw.slice(i + 1);
+    p.filters = p.filters || {};
+    p.filters[field] = (p.filters[field] || []).filter((x) => x !== val);
+    warpAp.dirty = true;
+    render();
+  }));
+
+  root.querySelectorAll("[data-wap-chip-add]").forEach((inp) => inp.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== ",") return;
+    e.preventDefault();
+    const p = warpApFindProfile(inp.getAttribute("data-wap-id"));
+    if (!p) return;
+    const field = inp.getAttribute("data-wap-chip-add");
+    const vals = inp.value.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+    if (!vals.length) return;
+    p.filters = p.filters || {};
+    const list = p.filters[field] || [];
+    vals.forEach((v) => { if (!list.includes(v)) list.push(v); });
+    p.filters[field] = list;
+    inp.value = "";
+    warpAp.dirty = true;
+    render();
+  }));
+
+  root.querySelectorAll("[data-wap-field]").forEach((el) => {
+    const evName = el.tagName === "SELECT" || el.type === "checkbox" ? "change" : "input";
+    el.addEventListener(evName, () => {
+      const p = warpApFindProfile(el.getAttribute("data-wap-id"));
+      if (!p) return;
+      const field = el.getAttribute("data-wap-field");
+      p.filters = p.filters || {};
+      if (field === "name") p.name = el.value;
+      else if (field === "target") {
+        const v = el.value;
+        const i = v.indexOf(":");
+        if (i > 0) {
+          p.target_kind = v.slice(0, i);
+          p.target_id = v.slice(i + 1);
+        } else {
+          p.target_id = "";
+        }
+      } else if (field === "check_interval_sec" || field === "fail_threshold" || field === "cooldown_sec") {
+        p[field] = parseInt(el.value, 10) || 0;
+      } else if (field === "max_rtt_ms") {
+        p.filters.max_rtt_ms = parseInt(el.value, 10) || 0;
+      } else if (field === "require_telegram") {
+        p.filters.require_telegram = !!el.checked;
+      }
+      markWarpApDirty();
+    });
+  });
+
+  root.querySelectorAll("[data-wap-stats-reset]").forEach((b) => b.addEventListener("click", async () => {
+    try {
+      const data = await api("/api/warp/autopilot/stats/reset", {
+        method: "POST", body: { profile_id: b.getAttribute("data-wap-stats-reset") || "" },
+      });
+      syncWarpApData(data, false);
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }));
+
+  const hc = root.querySelector("[data-wap-history-clear]");
+  if (hc) hc.addEventListener("click", () => {
+    confirmDialog("Очистить журнал автоподмен?",
+      `Будут удалены все записи о прошлых автоподменах (${(warpAp.history || []).length}). Профили, статистика и текущие туннели не изменятся.`,
+      async () => {
+        try {
+          const data = await api("/api/warp/autopilot/history", { method: "DELETE" });
+          syncWarpApData(data, false);
+          render();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+  });
+
+  const save = root.querySelector("[data-wap-save]");
+  if (save) save.addEventListener("click", async () => {
+    if (!warpAp.draft) return;
+    try {
+      const data = await api("/api/warp/autopilot", { method: "PUT", body: { config: warpAp.draft } });
+      syncWarpApData(data, true);
+      warpAp.dirty = false;
+      toast("Настройки автопилота сохранены");
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  const discard = root.querySelector("[data-wap-discard]");
+  if (discard) discard.addEventListener("click", () => {
+    warpAp.draft = warpApClone(warpAp.saved || warpApEmptyConfig());
+    warpAp.dirty = false;
+    render();
+  });
+}
+
+function stopWarpAutopilotPolling() {
+  if (warpApTimer) {
+    clearInterval(warpApTimer);
+    warpApTimer = null;
+  }
+}
+
+function startWarpAutopilotPolling() {
+  stopWarpAutopilotPolling();
+  warpApTimer = setInterval(refreshWarpAutopilotLive, 5000);
+}
+
+async function refreshWarpAutopilotLive() {
+  if (document.hidden || location.hash !== "#/vpn" || state.vpnTab !== "warp") return;
+  const cur = document.getElementById("warp-autopilot");
+  if (!cur) return;
+  const ae = document.activeElement;
+  if (ae && cur.contains(ae)) return; // не мешаем вводу в редакторе
+  try {
+    const data = await api("/api/warp/autopilot");
+    if (document.hidden || location.hash !== "#/vpn" || state.vpnTab !== "warp") return;
+    syncWarpApData(data, !warpAp.dirty);
+    const holder = document.createElement("div");
+    holder.innerHTML = warpApCardHTML();
+    const fresh = holder.firstElementChild;
+    const old = document.getElementById("warp-autopilot");
+    if (!fresh || !old) return;
+    old.replaceWith(fresh);
+    bindWarpAutopilot(fresh);
+  } catch (e) { /* повторим на следующем тике */ }
+}
+
 // Вкладка WARP: учётная запись Cloudflare WARP и конфигурация клиента.
 async function renderWarpVPN() {
-  let data, scanData;
+  let data, scanData, apData;
   try {
     let fjData;
-    [data, scanData, fjData] = await Promise.all([
+    [data, scanData, fjData, apData] = await Promise.all([
       api("/api/warp/account"), api("/api/warp/scan"), api("/api/warp/findjunk"),
+      api("/api/warp/autopilot"),
     ]);
     state.warpFj = (fjData && fjData.findjunk) || null;
   } catch (err) {
@@ -5274,6 +5871,7 @@ async function renderWarpVPN() {
   }
   const a = data.account;
   state.warpAccount = a;
+  syncWarpApData(apData, false);
   // Синхронизируем параметры скана с активной обфускацией учётной
   // записи (как в awg-manager: скан берёт Config.AWG с сервера).
   if (a && a.obfs) {
@@ -5406,7 +6004,7 @@ async function renderWarpVPN() {
       ${!a ? '<p class="muted small">Сканеру нужны ключи учётной записи — сначала зарегистрируйте её.</p>' : ""}
     </div>`;
 
-  $("#view").innerHTML = `${vpnTabs()}<div id="job-slot"></div>${topbar}${scanner}`;
+  $("#view").innerHTML = `${vpnTabs()}<div id="job-slot"></div>${topbar}${scanner}${warpApCardHTML()}`;
 
   // Пока скан идёт — обновляем картинку; при уходе со страницы опрос
   // останавливается сам.
@@ -5433,6 +6031,8 @@ async function renderWarpVPN() {
   on("warp-chip-acct", () => openWarpAccountDialog(a));
   on("warp-chip-obfs", () => openWarpObfsDialog("params"));
   on("warp-chip-route", openWarpRouteDialog);
+  bindWarpAutopilot(document.getElementById("warp-autopilot"));
+  startWarpAutopilotPolling();
   on("warp-scan", async () => {
     try {
       const q = warpScanOpts;
@@ -6521,6 +7121,7 @@ async function render() {
   stopVPNConnectivityPolling();
   stopVPNTunnelsPolling();
   stopVPNServersPolling();
+  stopWarpAutopilotPolling();
   setChrome(true);
   const path = (location.hash || "#/dashboard").slice(1);
   const page = routes[path] || routes["/dashboard"];

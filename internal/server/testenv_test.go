@@ -18,6 +18,7 @@ import (
 	"netmgr/internal/firc"
 	"netmgr/internal/firewall"
 	"netmgr/internal/vpn"
+	"netmgr/internal/warp"
 )
 
 // testEnv — изолированная служба для HTTP-тестов: временные каталоги
@@ -41,7 +42,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	oldWG, oldAWG := vpn.DirWireGuard, vpn.DirAWG
 	vpn.DirWireGuard = filepath.Join(dir, "wireguard")
 	vpn.DirAWG = filepath.Join(dir, "amneziawg")
-	t.Cleanup(func() { vpn.DirWireGuard, vpn.DirAWG = oldWG, oldAWG })
+	oldAP := warp.AutopilotPath
+	warp.AutopilotPath = filepath.Join(dir, "warp_autopilot.json")
+	t.Cleanup(func() {
+		vpn.DirWireGuard, vpn.DirAWG = oldWG, oldAWG
+		warp.AutopilotPath = oldAP
+	})
 
 	fakeNft := filepath.Join(dir, "nft")
 	if err := os.WriteFile(fakeNft, []byte("#!/bin/sh\ncat >/dev/null\nexit 0\n"), 0755); err != nil {

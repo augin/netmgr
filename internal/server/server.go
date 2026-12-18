@@ -51,6 +51,8 @@ type Server struct {
 	fircClient   *firc.Client
 	// warpScanner — сканер эндпоинтов WARP (вкладка WARP).
 	warpScanner *warp.Scanner
+	// warpAutopilot — сторож профилей автопилота WARP.
+	warpAutopilot *warp.Autopilot
 	// monitorSnapshot — снимок потоков conntrack для мониторинга групп;
 	// в тестах подменяется.
 	monitorSnapshot func() ([]conntrack.Flow, error)
@@ -98,6 +100,7 @@ func New(cfgPath string, cfg *config.Config, state *firewall.State, logger *audi
 		fircClient:      firc.New(firc.DefaultSocket),
 		monitorSnapshot: conntrack.Snapshot,
 		warpScanner:     warp.NewScanner(),
+		warpAutopilot:   warp.NewAutopilot(),
 		fircResolve:     fircResolveDefault,
 		audit:           logger,
 		state:           state,
@@ -217,6 +220,14 @@ func (s *Server) Run() error {
 		}()
 	}
 
+	// Автопилот WARP: фоновые сторожа профилей.
+	autoCtx, autoCancel := context.WithCancel(context.Background())
+	s.warpAutopilot.Start(autoCtx)
+	defer func() {
+		autoCancel()
+		s.warpAutopilot.Stop()
+	}()
+
 	stop := make(chan struct{})
 	go s.sessions.PurgePeriodically(stop)
 	go s.tlsRenewLoop(stop)
@@ -310,6 +321,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/warp/findjunk/stop", authed(s.handleWarpFJStop))
 	mux.Handle("POST /api/warp/tunnel", authed(s.handleWarpTunnelCreate))
 	mux.Handle("POST /api/warp/tunnel/swap", authed(s.handleWarpTunnelSwap))
+	mux.Handle("GET /api/warp/autopilot", authed(s.handleWarpAPGet))
+	mux.Handle("PUT /api/warp/autopilot", authed(s.handleWarpAPPut))
+	mux.Handle("POST /api/warp/autopilot/stats/reset", authed(s.handleWarpAPStatsReset))
+	mux.Handle("DELETE /api/warp/autopilot/history", authed(s.handleWarpAPHistoryClear))
 	mux.Handle("GET /api/addons", authed(s.handleAddonsList))
 	mux.Handle("POST /api/addons/{id}/install", authed(s.handleAddonInstall))
 	mux.Handle("POST /api/addons/{id}/remove", authed(s.handleAddonRemove))
