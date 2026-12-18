@@ -5378,16 +5378,20 @@ function warpApChipListHTML(p, field, placeholder) {
   return `<div class="wap-chips">${chips}<input class="chip-input" data-wap-chip-add="${esc(field)}" data-wap-id="${esc(p.id)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}"></div>`;
 }
 
-function warpApSampleLevel(s) {
-  if (!s.ok) return 8;
+// Высота столбика ленты проверок (0–100%): базовая шкала awg-manager
+// (sampleBarHeight) плюс растяжка по разбросу задержек в окне, чтобы
+// разница в несколько миллисекунд тоже была видна на глаз.
+function warpApBarHeight(s, minMs, maxMs) {
+  if (!s.ok) return 100;
   const ms = s.latency_ms || 0;
-  if (ms <= 20) return 2;
-  if (ms <= 80) return 3;
-  if (ms <= 150) return 4;
-  if (ms <= 300) return 5;
-  if (ms <= 600) return 6;
-  if (ms <= 1200) return 7;
-  return 8;
+  if (ms <= 0) return 52;
+  let abs;
+  if (ms <= 20) abs = 42;
+  else if (ms <= 300) abs = 42 + Math.round(((ms - 20) / 280) * 40);
+  else abs = 82 + Math.round(Math.min(1, (ms - 300) / 1200) * 14);
+  if (!(maxMs > minMs)) return abs;
+  const rel = 38 + Math.round(((ms - minMs) / (maxMs - minMs)) * 58);
+  return Math.max(12, Math.min(100, Math.round((abs + rel) / 2)));
 }
 
 function warpApStatsHTML(ps, interval) {
@@ -5398,13 +5402,16 @@ function warpApStatsHTML(ps, interval) {
   const slaTone = sla >= 97 ? "ok" : sla >= 85 ? "warn" : "err";
   const samples = ps.samples || [];
   const tail = samples.slice(-20);
+  const okMs = tail.filter((s) => s && s.ok && s.latency_ms > 0).map((s) => s.latency_ms);
+  const minMs = okMs.length ? Math.min(...okMs) : 0;
+  const maxMs = okMs.length ? Math.max(...okMs) : 0;
   const pad = Array(Math.max(0, 20 - tail.length)).fill(null);
   const bars = pad.concat(tail).map((s) => {
     if (!s) return '<span class="wap-spark-slot"></span>';
-    const lvl = warpApSampleLevel(s);
+    const h = warpApBarHeight(s, minMs, maxMs);
     const tone = !s.ok ? "fail" : (s.swapped ? "swap" : "");
     const title = `${warpApFmtTime(s.at)} · ${!s.ok ? (s.reason || "сбой") : ((s.latency_ms || 0) + " мс" + (s.colo ? " · " + s.colo : ""))}${s.swapped ? " · подмена" : ""}`;
-    return `<span class="wap-spark-slot"><span class="wap-bar lv${lvl} ${tone}" title="${esc(title)}"></span></span>`;
+    return `<span class="wap-spark-slot" title="${esc(title)}"><svg class="wap-bar-svg ${tone}" viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="${100 - h}" width="10" height="${h}"></rect></svg></span>`;
   }).join("");
   const coloEntries = Object.entries(ps.colos || {}).sort((a, b) => b[1] - a[1]).slice(0, 4);
   const coloTotal = Object.values(ps.colos || {}).reduce((a, b) => a + b, 0);

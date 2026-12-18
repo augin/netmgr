@@ -1155,12 +1155,10 @@ th.sortable:hover { color: var(--accent); }
   flex: 1 1 0; height: 100%; display: flex; align-items: flex-end;
   background: var(--bg-muted); border-radius: 3px; overflow: hidden; min-width: 4px;
 }
-.wap-bar { display: block; width: 100%; border-radius: 3px 3px 0 0; background: var(--ok); }
-.wap-bar.lv1 { height: 18%; } .wap-bar.lv2 { height: 26%; } .wap-bar.lv3 { height: 38%; }
-.wap-bar.lv4 { height: 50%; } .wap-bar.lv5 { height: 62%; } .wap-bar.lv6 { height: 74%; }
-.wap-bar.lv7 { height: 86%; } .wap-bar.lv8 { height: 100%; }
-.wap-bar.fail { height: 100%; background: var(--err); }
-.wap-bar.swap { background: var(--accent); }
+.wap-bar-svg { display: block; width: 100%; height: 100%; color: var(--ok); }
+.wap-bar-svg rect { fill: currentColor; }
+.wap-bar-svg.fail { color: var(--err); }
+.wap-bar-svg.swap { color: var(--accent); }
 .wap-colo-dist { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .wap-colo-chip {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
