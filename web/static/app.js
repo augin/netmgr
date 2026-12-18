@@ -4834,8 +4834,10 @@ function openWarpAccountDialog(a) {
     : el('<div class="alert alert-warn">Учётная запись не зарегистрирована.</div>');
 
   const btns = a ? [
+    { label: "Скачать .conf", onClick: () => { closeModal(); warpDownloadConf(); } },
     { label: "Импорт…", onClick: () => { closeModal(); openWarpImport(); } },
     { label: "Перевыпустить", onClick: () => { closeModal(); warpRotate(); } },
+    { label: "Перерегистрировать", onClick: () => { closeModal(); warpReregister(); } },
     { label: "Удалить", danger: true, onClick: () => { closeModal(); warpDeleteAccount(); } },
   ] : [
     { label: "Регистрация…", primary: true, onClick: () => { closeModal(); openWarpRegisterDialog(); } },
@@ -5318,39 +5320,6 @@ async function renderWarpVPN() {
         <span class="muted">▾</span>
       </button>
     </div>`;
-  const card = a ? `
-    <div class="panel">
-      <div class="panel-head">
-        <div><h2>Учётная запись WARP</h2>
-        <p>Клиенты подключаются к Cloudflare WARP с адресами этой учётной записи</p></div>
-        <div class="row">
-          <button class="btn btn-sm" id="warp-conf" type="button">Скачать .conf</button>
-          <button class="btn btn-sm" id="warp-rereg" type="button">Перерегистрировать</button>
-          <button class="btn btn-sm btn-danger" id="warp-del" type="button">Удалить</button>
-        </div>
-      </div>
-      <div class="kv">
-        <div class="kv-row"><span class="k">Адрес клиента</span><span class="v mono">${esc(a.address_v4 || "—")}${a.address_v6 ? ", " + esc(a.address_v6) : ""}</span></div>
-        <div class="kv-row"><span class="k">Тариф</span><span class="v">${a.warp_plus ? "WARP+" : "Бесплатный"}</span></div>
-        <div class="kv-row"><span class="k">Публичный ключ</span><span class="v mono">${esc(a.public_key || "—")}</span></div>
-        <div class="kv-row"><span class="k">Ключ пира</span><span class="v mono">${esc(a.peer_public_key || "—")}</span></div>
-        <div class="kv-row"><span class="k">Endpoint</span><span class="v mono">${esc(a.endpoint || "engage.cloudflareclient.com:2408")}</span></div>
-        <div class="kv-row"><span class="k">Создана</span><span class="v">${new Date(a.created_at).toLocaleString("ru-RU")}</span></div>
-      </div>
-      ${a.imported ? '<p class="muted small">Импортирована из готовой конфигурации.</p>' : ""}
-    </div>` : `
-    <div class="panel">
-      <div class="panel-head">
-        <div><h2>Учётная запись WARP</h2>
-        <p>Регистрация даёт адрес Cloudflare WARP и конфигурацию WireGuard для клиентов</p></div>
-      </div>
-      <div class="alert alert-warn">Учётная запись не зарегистрирована.</div>
-      <div class="row">
-        <button class="btn btn-primary" id="warp-reg" type="button">Зарегистрировать</button>
-        <button class="btn" id="warp-import" type="button">Импортировать конфиг…</button>
-      </div>
-    </div>`;
-
   const useBtn = (ep) => a && a.endpoint === ep
     ? '<span class="badge badge-up">активен</span>'
     : `<button class="btn btn-sm" data-warp-use="${esc(ep)}" type="button">Использовать</button>`;
@@ -5437,7 +5406,7 @@ async function renderWarpVPN() {
       ${!a ? '<p class="muted small">Сканеру нужны ключи учётной записи — сначала зарегистрируйте её.</p>' : ""}
     </div>`;
 
-  $("#view").innerHTML = `${vpnTabs()}<div id="job-slot"></div>${topbar}${card}${scanner}`;
+  $("#view").innerHTML = `${vpnTabs()}<div id="job-slot"></div>${topbar}${scanner}`;
 
   // Пока скан идёт — обновляем картинку; при уходе со страницы опрос
   // останавливается сам.
@@ -5596,11 +5565,6 @@ async function renderWarpVPN() {
       }
     });
   });
-  on("warp-reg", warpRegisterAccount);
-  on("warp-import", openWarpImport);
-  on("warp-conf", warpDownloadConf);
-  on("warp-rereg", warpReregister);
-  on("warp-del", warpDeleteAccount);
 }
 
 /* ===== проверка связи через туннель (как в awg-manager) ===== */
