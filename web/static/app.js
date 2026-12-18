@@ -5279,20 +5279,39 @@ function warpApEmptyConfig() {
   return { profile_mode: "single", active_profile_id: "", auto_rename: true, profiles: [] };
 }
 
-function warpApNewProfile(index) {
+function warpApTargetOf(kind, id) {
+  return ((warpAp.targets || []).find((t) => t.kind === kind && t.id === id)) || null;
+}
+
+// Proton-профиль — профиль, привязанный к туннелю ProtonVPN (по метке
+// сервера или по имени туннеля protonN, если туннель уже удалён).
+function warpApIsProtonTarget(kind, id) {
+  if (!id) return false;
+  const t = warpApTargetOf(kind, id);
+  if (t) return !!t.is_proton;
+  return String(id).toLowerCase().startsWith("proton");
+}
+
+function warpApProfileIsProton(p) {
+  return !!(p && warpApIsProtonTarget(p.target_kind, p.target_id));
+}
+
+function warpApNewProfile(index, provider) {
+  const isProton = provider === "proton";
+  const tgt = isProton ? ((warpAp.targets || []).find((t) => t.is_proton) || null) : null;
   let id = "p-";
   for (let i = 0; i < 12; i++) id += Math.floor(Math.random() * 16).toString(16);
   return {
     id,
     name: `Профиль ${index}`,
     enabled: false,
-    target_kind: "awg",
-    target_id: "",
+    target_kind: tgt ? tgt.kind : "awg",
+    target_id: tgt ? tgt.id : "",
     check_interval_sec: 60,
     fail_threshold: 2,
     cooldown_sec: 120,
     filters: {
-      protocol: "awg", exclude_colos: ["DME", "LED"],
+      protocol: "awg", exclude_colos: isProton ? [] : ["DME", "LED"],
       allowed_countries: [], max_rtt_ms: 250, require_telegram: false,
     },
   };
@@ -5357,11 +5376,13 @@ function warpApUptime(iso) {
   return `${sec} с`;
 }
 
-function warpApTargetOptions(p) {
-  const opts = ['<option value="">Выберите туннель…</option>'];
+function warpApTargetOptions(p, provider) {
+  const isProton = provider === "proton";
+  const opts = [`<option value="">${isProton ? "Выберите туннель ProtonVPN…" : "Выберите туннель…"}</option>`];
   const cur = p.target_kind + ":" + p.target_id;
   let found = false;
   (warpAp.targets || []).forEach((t) => {
+    if (isProton !== !!t.is_proton) return;
     const key = t.kind + ":" + t.id;
     if (key === cur) found = true;
     opts.push(`<option value="${esc(key)}"${key === cur ? " selected" : ""}>${esc(t.name || t.id)} — ${esc(t.id)}${t.up ? "" : " (выключен)"}</option>`);
@@ -5454,23 +5475,11 @@ function warpApStatsHTML(ps, interval) {
   </div>`;
 }
 
-function warpApEditorHTML(p) {
+function warpApEditorHTML(p, provider) {
+  const isProton = provider === "proton";
   const f = p.filters || {};
-  return `<div class="wap-editor">
-    <div class="wap-editor-top">
-      <label class="wap-fld wap-fld-wide"><span>Название</span>
-        <input class="peer-search" data-wap-field="name" data-wap-id="${esc(p.id)}" value="${esc(p.name || "")}" maxlength="64" autocomplete="off"></label>
-      <label class="wap-fld wap-fld-wide"><span>Туннель WARP</span>
-        <select class="peer-search" data-wap-field="target" data-wap-id="${esc(p.id)}">${warpApTargetOptions(p)}</select></label>
-      <label class="wap-fld"><span>Интервал, с</span>
-        <input class="peer-search input-sm mono" type="number" min="15" max="86400" data-wap-field="check_interval_sec" data-wap-id="${esc(p.id)}" value="${p.check_interval_sec}"></label>
-      <label class="wap-fld"><span>Порог сбоев</span>
-        <input class="peer-search input-sm mono" type="number" min="1" max="100" data-wap-field="fail_threshold" data-wap-id="${esc(p.id)}" value="${p.fail_threshold}"></label>
-      <label class="wap-fld"><span>Пауза, с</span>
-        <input class="peer-search input-sm mono" type="number" min="1" max="86400" data-wap-field="cooldown_sec" data-wap-id="${esc(p.id)}" value="${p.cooldown_sec}" title="Минимум между автоподменами"></label>
-    </div>
-    <div class="wap-filters">
-      <div class="wap-fld">
+  // Колокейшны, протокол проверки и Telegram относятся только к WARP.
+  const protoAndColos = isProton ? "" : `<div class="wap-fld">
         <span>Протокол проверки</span>
         <div class="seg">
           <button type="button" data-wap-proto="awg" data-wap-id="${esc(p.id)}" class="${(f.protocol || "awg") === "awg" ? "active" : ""}">AmneziaWG</button>
@@ -5480,22 +5489,39 @@ function warpApEditorHTML(p) {
       <div class="wap-fld wap-fld-wide">
         <span>Исключить дата-центры</span>
         ${warpApChipListHTML(p, "exclude_colos", "Код IATA, Enter…")}
-      </div>
+      </div>`;
+  const tgCheck = isProton ? "" : `<label class="check wap-tg-check"><input type="checkbox" data-wap-field="require_telegram" data-wap-id="${esc(p.id)}" ${f.require_telegram ? "checked" : ""}> Проверять Telegram</label>`;
+  return `<div class="wap-editor">
+    <div class="wap-editor-top">
+      <label class="wap-fld wap-fld-wide"><span>Название</span>
+        <input class="peer-search" data-wap-field="name" data-wap-id="${esc(p.id)}" value="${esc(p.name || "")}" maxlength="64" autocomplete="off"></label>
+      <label class="wap-fld wap-fld-wide"><span>${isProton ? "Туннель ProtonVPN" : "Туннель WARP"}</span>
+        <select class="peer-search" data-wap-field="target" data-wap-id="${esc(p.id)}">${warpApTargetOptions(p, provider)}</select></label>
+      <label class="wap-fld"><span>Интервал, с</span>
+        <input class="peer-search input-sm mono" type="number" min="15" max="86400" data-wap-field="check_interval_sec" data-wap-id="${esc(p.id)}" value="${p.check_interval_sec}"></label>
+      <label class="wap-fld"><span>Порог сбоев</span>
+        <input class="peer-search input-sm mono" type="number" min="1" max="100" data-wap-field="fail_threshold" data-wap-id="${esc(p.id)}" value="${p.fail_threshold}"></label>
+      <label class="wap-fld"><span>Пауза, с</span>
+        <input class="peer-search input-sm mono" type="number" min="1" max="86400" data-wap-field="cooldown_sec" data-wap-id="${esc(p.id)}" value="${p.cooldown_sec}" title="Минимум между автоподменами"></label>
+    </div>
+    <div class="wap-filters">
+      ${protoAndColos}
       <div class="wap-fld wap-fld-wide">
-        <span>Страны выхода (ISO)</span>
+        <span>${isProton ? "Страны серверов (ISO)" : "Страны выхода (ISO)"}</span>
         ${warpApChipListHTML(p, "allowed_countries", "DE, FI…")}
       </div>
       <label class="wap-fld"><span>Макс. пинг, мс</span>
         <input class="peer-search input-sm mono" type="number" min="0" max="10000" data-wap-field="max_rtt_ms" data-wap-id="${esc(p.id)}" value="${f.max_rtt_ms || 0}" title="0 — без ограничения"></label>
-      <label class="check wap-tg-check"><input type="checkbox" data-wap-field="require_telegram" data-wap-id="${esc(p.id)}" ${f.require_telegram ? "checked" : ""}> Проверять Telegram</label>
+      ${tgCheck}
     </div>
   </div>`;
 }
 
-function warpApProfileHTML(p, idx, watchMap, statsMap) {
+function warpApProfileHTML(p, idx, watchMap, statsMap, provider) {
+  const isProton = provider === "proton";
   const w = watchMap.get(p.id) || { state: "idle" };
   const view = warpApStateView(w.state);
-  const tgt = (warpAp.targets || []).find((t) => t.kind === p.target_kind && t.id === p.target_id);
+  const tgt = warpApTargetOf(p.target_kind, p.target_id);
   const targetPill = tgt
     ? `<span class="wap-target">${esc(tgt.name || tgt.id)} <span class="mono muted">${esc(tgt.iface || tgt.id)}</span></span>`
     : p.target_id
@@ -5509,7 +5535,7 @@ function warpApProfileHTML(p, idx, watchMap, statsMap) {
     live = `<span class="wap-ms ${tone} mono">${trace.latency_ms} мс</span>` +
       (trace.colo ? `<span class="wap-colo mono">${esc(trace.colo)}</span>` : "") +
       (trace.loc ? `<span class="wap-loc">${flagOf(trace.loc)} ${esc(trace.loc)}</span>` : "") +
-      (trace.warp ? `<span class="muted mono">warp=${esc(trace.warp)}</span>` : "");
+      (trace.warp && !isProton ? `<span class="muted mono">warp=${esc(trace.warp)}</span>` : "");
   } else {
     const lbl = p.enabled && w.state === "idle" ? "ожидание" : view.label;
     live = `<span class="wap-state ${view.tone}"><span class="wap-led ${view.tone}"></span>${esc(lbl)}</span>`;
@@ -5520,7 +5546,7 @@ function warpApProfileHTML(p, idx, watchMap, statsMap) {
     `Пауза <strong>${p.cooldown_sec} с</strong>`,
   ];
   const f = p.filters || {};
-  if ((f.exclude_colos || []).length) facts.push(`Искл.: <span class="mono">${esc(f.exclude_colos.join(", "))}</span>`);
+  if (!isProton && (f.exclude_colos || []).length) facts.push(`Искл.: <span class="mono">${esc(f.exclude_colos.join(", "))}</span>`);
   if ((f.allowed_countries || []).length) facts.push(`ISO: <span class="mono">${esc(f.allowed_countries.join(", "))}</span>`);
   if (w.fails > 0) facts.push(`<span class="wap-warn-text">сбоев подряд: ${w.fails}</span>`);
   if (w.message) facts.push(`<span class="wap-warn-text">${esc(w.message)}</span>`);
@@ -5556,12 +5582,15 @@ function warpApProfileHTML(p, idx, watchMap, statsMap) {
       ${p.target_id ? `<button class="btn btn-sm" type="button" data-wap-cfg="${esc(p.id)}">${expanded ? "Свернуть" : "Настроить"} ▾</button>` : ""}
     </div>
     ${statsBlock}
-    ${expanded ? warpApEditorHTML(p) : ""}
+    ${expanded ? warpApEditorHTML(p, provider) : ""}
   </div>`;
 }
 
-function warpApHistoryHTML() {
-  const hist = (warpAp.history || []).slice().reverse();
+function warpApHistoryHTML(provider) {
+  const isProton = provider === "proton";
+  const hist = (warpAp.history || [])
+    .filter((ev) => warpApIsProtonTarget(ev.target_kind, ev.target_id) === isProton)
+    .slice().reverse();
   const items = hist.map((ev) => {
     const when = warpApFmtTime(ev.at);
     const okBadge = ev.ok
@@ -5591,39 +5620,55 @@ function warpApHistoryHTML() {
   return `<div class="wap-history">
     <div class="wap-history-head">
       <div class="wap-history-title"><strong>Последние автоподмены</strong>${hist.length ? ` <span class="badge badge-down">${hist.length}</span>` : ""}</div>
-      ${hist.length ? '<button class="btn btn-sm" type="button" data-wap-history-clear title="Очистить журнал">Очистить</button>' : '<span class="muted small">Пока не было</span>'}
+      ${hist.length ? '<button class="btn btn-sm" type="button" data-wap-history-clear title="Очистить журнал всех профилей">Очистить</button>' : '<span class="muted small">Пока не было</span>'}
     </div>
     ${hist.length ? `<div class="wap-history-list">${items}</div>` : ""}
   </div>`;
 }
 
-function warpApCardHTML() {
+function warpApCardHTML(provider = "warp") {
+  const isProton = provider === "proton";
   const cfg = warpAp.draft || warpApEmptyConfig();
   const watchMap = new Map((warpAp.watch || []).map((w) => [w.profile_id, w]));
   const statsMap = new Map((warpAp.stats || []).map((s) => [s.profile_id, s]));
-  const profiles = cfg.profiles || [];
+  const allProfiles = cfg.profiles || [];
+  const profiles = allProfiles.filter((p) => warpApProfileIsProton(p) === isProton);
+  const hasProtonTarget = (warpAp.targets || []).some((t) => t.is_proton);
+  const addDisabled = isProton && !hasProtonTarget;
+  const addAttrs = `data-wap-add${addDisabled ? " disabled" : ""}`;
+  const emptyText = isProton
+    ? (hasProtonTarget
+      ? "Профилей автопилота ProtonVPN пока нет — добавьте профиль и привяжите туннель ProtonVPN."
+      : "Сначала создайте туннель ProtonVPN: при создании с включённым автопилотом профиль появится здесь.")
+    : "Профилей пока нет — добавьте профиль и привяжите WARP-туннель для автоматического контроля связи.";
   const list = profiles.length
-    ? profiles.map((p, i) => warpApProfileHTML(p, i, watchMap, statsMap)).join("")
+    ? profiles.map((p, i) => warpApProfileHTML(p, i, watchMap, statsMap, provider)).join("")
     : `<div class="wap-empty">
-        <p class="muted small">Профилей пока нет — добавьте профиль и привяжите WARP-туннель для автоматического контроля связи.</p>
-        <button class="btn btn-primary btn-sm" type="button" data-wap-add>Создать профиль</button>
+        <p class="muted small">${emptyText}</p>
+        ${addDisabled ? "" : `<button class="btn btn-primary btn-sm" type="button" ${addAttrs}>Создать профиль</button>`}
       </div>`;
-  return `<div class="panel wap-panel" id="warp-autopilot">
+  const cardId = isProton ? "proton-autopilot" : "warp-autopilot";
+  const title = isProton ? "Автопилот ProtonVPN" : "Автопилот";
+  const subtitle = isProton
+    ? "Следит за туннелем ProtonVPN и сам меняет сервер при деградации"
+    : "Следит за туннелями WARP и сам подменяет узел при деградации или смене локации";
+  const prefs = isProton ? "" : `<div class="wap-prefs">
+      <label class="check"><input type="checkbox" id="wap-autorename" ${cfg.auto_rename !== false ? "checked" : ""}>
+        Переименовывать туннель под локацию (HEL, FRA…) при смене endpoint</label>
+    </div>`;
+  return `<div class="panel wap-panel" id="${cardId}">
     <div class="panel-head">
-      <div><h2>Автопилот</h2>
-        <p>Следит за туннелями WARP и сам подменяет узел при деградации или смене локации</p></div>
+      <div><h2>${title}</h2>
+        <p>${subtitle}</p></div>
       <div class="row">
-        <div class="seg" role="group" aria-label="Режим профилей автопилота">
+        <div class="seg" role="group" aria-label="Режим профилей автопилота" title="Общий режим для профилей WARP и ProtonVPN">
           <button type="button" data-wap-mode="single" class="${cfg.profile_mode !== "multi" ? "active" : ""}">Один активный</button>
           <button type="button" data-wap-mode="multi" class="${cfg.profile_mode === "multi" ? "active" : ""}">Несколько</button>
         </div>
-        <button class="btn btn-sm" type="button" data-wap-add>+ Профиль</button>
+        <button class="btn btn-sm" type="button" ${addAttrs}>+ Профиль</button>
       </div>
     </div>
-    <div class="wap-prefs">
-      <label class="check"><input type="checkbox" id="wap-autorename" ${cfg.auto_rename !== false ? "checked" : ""}>
-        Переименовывать туннель под локацию (HEL, FRA…) при смене endpoint</label>
-    </div>
+    ${prefs}
     <div class="wap-profiles">${list}</div>
     <div class="wap-savebar ${warpAp.dirty ? "" : "hidden"}" id="wap-savebar">
       <span class="wap-dirty">Есть несохранённые изменения</span>
@@ -5632,7 +5677,7 @@ function warpApCardHTML() {
         <button class="btn btn-primary btn-sm" type="button" data-wap-save>Сохранить</button>
       </div>
     </div>
-    ${warpApHistoryHTML()}
+    ${warpApHistoryHTML(provider)}
   </div>`;
 }
 
@@ -5649,13 +5694,15 @@ function warpApApplySingleMode() {
   cfg.active_profile_id = active ? active.id : "";
 }
 
-function bindWarpAutopilot(root) {
+function bindWarpAutopilot(root, provider = "warp") {
   if (!root) return;
 
   root.querySelectorAll("[data-wap-add]").forEach((b) => b.addEventListener("click", () => {
     const cfg = warpAp.draft || warpApEmptyConfig();
     warpAp.draft = cfg;
-    const p = warpApNewProfile((cfg.profiles || []).length + 1);
+    const isProton = provider === "proton";
+    const sameCount = (cfg.profiles || []).filter((x) => warpApProfileIsProton(x) === isProton).length;
+    const p = warpApNewProfile(sameCount + 1, provider);
     cfg.profiles = cfg.profiles || [];
     cfg.profiles.push(p);
     warpAp.expanded[p.id] = true;
@@ -5797,7 +5844,7 @@ function bindWarpAutopilot(root) {
   const hc = root.querySelector("[data-wap-history-clear]");
   if (hc) hc.addEventListener("click", () => {
     confirmDialog("Очистить журнал автоподмен?",
-      `Будут удалены все записи о прошлых автоподменах (${(warpAp.history || []).length}). Профили, статистика и текущие туннели не изменятся.`,
+      `Будут удалены все записи о прошлых автоподменах (${(warpAp.history || []).length}, включая профили WARP и ProtonVPN). Профили, статистика и текущие туннели не изменятся.`,
       async () => {
         try {
           const data = await api("/api/warp/autopilot/history", { method: "DELETE" });
@@ -5843,23 +5890,33 @@ function startWarpAutopilotPolling() {
   warpApTimer = setInterval(refreshWarpAutopilotLive, 5000);
 }
 
+function warpApActiveProvider() {
+  if (location.hash !== "#/vpn") return null;
+  if (state.vpnTab === "warp") return "warp";
+  if (state.vpnTab === "proton") return "proton";
+  return null;
+}
+
 async function refreshWarpAutopilotLive() {
-  if (document.hidden || location.hash !== "#/vpn" || state.vpnTab !== "warp") return;
-  const cur = document.getElementById("warp-autopilot");
+  if (document.hidden) return;
+  const provider = warpApActiveProvider();
+  if (!provider) return;
+  const cardId = provider === "proton" ? "proton-autopilot" : "warp-autopilot";
+  const cur = document.getElementById(cardId);
   if (!cur) return;
   const ae = document.activeElement;
   if (ae && cur.contains(ae)) return; // не мешаем вводу в редакторе
   try {
     const data = await api("/api/warp/autopilot");
-    if (document.hidden || location.hash !== "#/vpn" || state.vpnTab !== "warp") return;
+    if (document.hidden || warpApActiveProvider() !== provider) return;
     syncWarpApData(data, !warpAp.dirty);
     const holder = document.createElement("div");
-    holder.innerHTML = warpApCardHTML();
+    holder.innerHTML = warpApCardHTML(provider);
     const fresh = holder.firstElementChild;
-    const old = document.getElementById("warp-autopilot");
+    const old = document.getElementById(cardId);
     if (!fresh || !old) return;
     old.replaceWith(fresh);
-    bindWarpAutopilot(fresh);
+    bindWarpAutopilot(fresh, provider);
   } catch (e) { /* повторим на следующем тике */ }
 }
 
@@ -6012,7 +6069,7 @@ async function renderWarpVPN() {
       ${!a ? '<p class="muted small">Сканеру нужны ключи учётной записи — сначала зарегистрируйте её.</p>' : ""}
     </div>`;
 
-  $("#view").innerHTML = `${vpnTabs()}<div id="job-slot"></div>${topbar}${scanner}${warpApCardHTML()}`;
+  $("#view").innerHTML = `${vpnTabs()}<div id="job-slot"></div>${topbar}${scanner}${warpApCardHTML("warp")}`;
 
   // Пока скан идёт — обновляем картинку; при уходе со страницы опрос
   // останавливается сам.
@@ -6039,7 +6096,7 @@ async function renderWarpVPN() {
   on("warp-chip-acct", () => openWarpAccountDialog(a));
   on("warp-chip-obfs", () => openWarpObfsDialog("params"));
   on("warp-chip-route", openWarpRouteDialog);
-  bindWarpAutopilot(document.getElementById("warp-autopilot"));
+  bindWarpAutopilot(document.getElementById("warp-autopilot"), "warp");
   startWarpAutopilotPolling();
   on("warp-scan", async () => {
     try {
@@ -6217,13 +6274,14 @@ function protonFormsHTML() {
 }
 
 async function renderProtonVPN() {
-  let data;
+  let data, apData;
   try {
-    data = await api("/api/proton");
+    [data, apData] = await Promise.all([api("/api/proton"), api("/api/warp/autopilot")]);
   } catch (err) {
     $("#view").innerHTML = `${vpnTabs()}<div class="alert alert-err">${esc(err.message)}</div>`;
     return;
   }
+  syncWarpApData(apData, false);
   const a = data.account;
   const tun = data.tunnel;
   const warpIfaces = data.warp_ifaces || [];
@@ -6301,7 +6359,8 @@ async function renderProtonVPN() {
       ${info}
       ${forms}
       ${servers}
-    </div>`;
+    </div>
+    ${warpApCardHTML("proton")}`;
 
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
   on("proton-route", openWarpRouteDialog);
@@ -6357,6 +6416,8 @@ async function renderProtonVPN() {
     }
     protonDo("/api/proton/tunnel", body, tun ? "Сервер ProtonVPN сменён" : "Туннель ProtonVPN создан");
   }));
+  bindWarpAutopilot(document.getElementById("proton-autopilot"), "proton");
+  startWarpAutopilotPolling();
 }
 
 async function protonDo(path, body, okMsg) {

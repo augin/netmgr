@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"netmgr/internal/vpn"
+	"netmgr/internal/warp"
 )
 
 func TestProtonAPI(t *testing.T) {
@@ -52,7 +53,7 @@ func TestProtonAPI(t *testing.T) {
 
 	// Туннель на ключе Proton виден в списке и мешает удалить аккаунт.
 	tun := &vpn.Tunnel{
-		ID: "proton0", Name: "ProtonVPN", Address: "10.2.0.2/32", Table: "off", MTU: 1280,
+		ID: "protontest0", Name: "ProtonVPN", Address: "10.2.0.2/32", Table: "off", MTU: 1280,
 		PrivateKey: priv, PublicKey: pub,
 		Peers: []vpn.Peer{{PublicKey: srvPub1, AllowedIPs: "0.0.0.0/0", Endpoint: "192.0.2.10:51820", Keepalive: 25}},
 	}
@@ -64,7 +65,7 @@ func TestProtonAPI(t *testing.T) {
 		t.Fatalf("GET Proton: %d", status)
 	}
 	tv, _ := out["tunnel"].(map[string]any)
-	if tv == nil || tv["id"] != "proton0" || tv["endpoint"] != "192.0.2.10:51820" {
+	if tv == nil || tv["id"] != "protontest0" || tv["endpoint"] != "192.0.2.10:51820" {
 		t.Errorf("туннель Proton в ответе: %v", tv)
 	}
 	if status, _ = e.do("POST", "/api/proton/delete", map[string]any{}); status != http.StatusBadRequest {
@@ -76,7 +77,7 @@ func TestProtonAPI(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("переключение сервера Proton: %d %v", status, out)
 	}
-	got, err := vpn.Read(vpn.KindAWG, "proton0")
+	got, err := vpn.Read(vpn.KindAWG, "protontest0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,16 +89,43 @@ func TestProtonAPI(t *testing.T) {
 	found := false
 	for _, raw := range out["targets"].([]any) {
 		m := raw.(map[string]any)
-		if m["id"] == "proton0" && m["is_proton"] == true {
+		if m["id"] == "protontest0" && m["is_proton"] == true {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("proton0 не в targets автопилота: %v", out["targets"])
+		t.Errorf("protontest0 не в targets автопилота: %v", out["targets"])
+	}
+
+	// Создание Proton-профиля автопилота при активном WARP-профиле: для
+	// каскада через WARP режим single переключается на multi.
+	warpProf := warp.APProfile{
+		ID: "warp-prof", Name: "WARP", Enabled: true, TargetKind: vpn.KindAWG, TargetID: "warp0",
+		CheckIntervalSec: 60, FailThreshold: 2, CooldownSec: 120,
+	}
+	if _, err := e.srv.warpAutopilot.SaveConfig(warp.APConfig{
+		ProfileMode: "single", ActiveProfileID: "warp-prof", Profiles: []warp.APProfile{warpProf},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.addProtonAutopilot("protontest0", "warp0")
+	cfg := e.srv.warpAutopilot.Config()
+	if cfg.ProfileMode != "multi" {
+		t.Errorf("режим автопилота после каскада: %q, ожидался multi", cfg.ProfileMode)
+	}
+	enabled := map[string]bool{}
+	for _, p := range cfg.Profiles {
+		enabled[p.ID] = p.Enabled
+	}
+	if !enabled["warp-prof"] {
+		t.Errorf("профиль WARP выключен после добавления Proton-профиля: %+v", cfg.Profiles)
+	}
+	if len(cfg.Profiles) != 2 {
+		t.Errorf("профилей автопилота: %d, ожидалось 2", len(cfg.Profiles))
 	}
 
 	// После удаления туннеля аккаунт удаляется.
-	_ = vpn.Delete(vpn.KindAWG, "proton0")
+	_ = vpn.Delete(vpn.KindAWG, "protontest0")
 	if status, out = e.do("POST", "/api/proton/delete", map[string]any{}); status != http.StatusOK {
 		t.Fatalf("удаление Proton: %d %v", status, out)
 	}

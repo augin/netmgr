@@ -368,7 +368,7 @@ func (s *Server) handleProtonTunnel(w http.ResponseWriter, r *http.Request) {
 	triggerTunnelHandshake(id)
 
 	if req.EnableAutopilot {
-		s.addProtonAutopilot(id)
+		s.addProtonAutopilot(id, via)
 	}
 	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "proton.tunnel.create",
 		fmt.Sprintf("%s: %s (%s), via=%s", id, srv.Endpoint, srv.Name, via))
@@ -378,7 +378,10 @@ func (s *Server) handleProtonTunnel(w http.ResponseWriter, r *http.Request) {
 }
 
 // addProtonAutopilot добавляет/заменяет профиль автопилота для туннеля.
-func (s *Server) addProtonAutopilot(id string) {
+// Для каскада через WARP (via != "") при уже включённом профиле WARP
+// переводит автопилот в режим нескольких профилей — как в awg-manager:
+// внешнему туннелю нужен свой сторож.
+func (s *Server) addProtonAutopilot(id, via string) {
 	cfg := s.warpAutopilot.Config()
 	prof := warp.APProfile{
 		ID: newProtonAPProfileID(), Name: "ProtonVPN", Enabled: true,
@@ -390,15 +393,25 @@ func (s *Server) addProtonAutopilot(id string) {
 		},
 	}
 	kept := make([]warp.APProfile, 0, len(cfg.Profiles)+1)
+	hasOtherEnabled := false
 	for _, p := range cfg.Profiles {
 		if p.TargetKind == prof.TargetKind && p.TargetID == prof.TargetID {
 			continue
+		}
+		if p.Enabled {
+			hasOtherEnabled = true
 		}
 		kept = append(kept, p)
 	}
 	cfg.Profiles = append(kept, prof)
 	if cfg.ProfileMode == "single" || cfg.ProfileMode == "" {
-		cfg.ActiveProfileID = prof.ID
+		if strings.TrimSpace(via) != "" && hasOtherEnabled {
+			cfg.ProfileMode = "multi"
+			cfg.ActiveProfileID = ""
+			log.Printf("proton autopilot: включён режим нескольких профилей (каскад через %s)", strings.TrimSpace(via))
+		} else {
+			cfg.ActiveProfileID = prof.ID
+		}
 	}
 	if _, err := s.warpAutopilot.SaveConfig(cfg); err != nil {
 		log.Printf("proton autopilot: %v", err)
