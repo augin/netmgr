@@ -71,6 +71,31 @@ type ScanParams struct {
 	// «Подменить»).
 }
 
+// withAccountDefaults — как в awg-manager: скан WARP по умолчанию идёт
+// с активной обфускацией учётной записи (Jc/Jmin/Jmax, профиль, домен);
+// явно переданные в запросе значения их перекрывают.
+func (p ScanParams) withAccountDefaults(acct *Account) ScanParams {
+	if p.Protocol != "wg" && acct != nil && acct.Obfs != nil {
+		o := acct.Obfs
+		if p.Profile == "" {
+			p.Profile = o.Profile
+		}
+		if p.Domain == "" {
+			p.Domain = o.Domain
+		}
+		if p.Jc <= 0 {
+			p.Jc = o.Jc
+		}
+		if p.Jmin <= 0 {
+			p.Jmin = o.Jmin
+		}
+		if p.Jmax <= 0 {
+			p.Jmax = o.Jmax
+		}
+	}
+	return p.withDefaults()
+}
+
 func (p ScanParams) withDefaults() ScanParams {
 	if p.MaxCandidates <= 0 {
 		p.MaxCandidates = 1500
@@ -482,7 +507,7 @@ func (sc *Scanner) Start(acct *Account, params ScanParams) error {
 	if err != nil {
 		return err
 	}
-	p := params.withDefaults()
+	p := params.withAccountDefaults(acct)
 
 	// Автоподбор обфускации: сначала find-junk, затем автоматически
 	// скан с лучшим набором (как тумблер в awg-manager).

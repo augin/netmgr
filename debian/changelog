@@ -1,3 +1,12 @@
+netmgr (1.0.101-1) unstable; urgency=medium
+
+  * WARP: сканер, как в awg-manager, берёт Jc/Jmin/Jmax, профиль и домен
+    из активной обфускации учётной записи, а не из локальных умолчаний
+    страницы (4/40–70/quic_initial); фронтенд синхронизирует параметры
+    с активной обфускацией.
+
+ -- augin <augin@users.noreply.github.com>  Fri, 18 Dec 2026 14:30:00 +0300
+
 netmgr (1.0.100-1) unstable; urgency=medium
 
   * В таблице VPN-туннелей кнопки «Изменить» и «Удалить» заменены

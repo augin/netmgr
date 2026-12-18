@@ -5272,6 +5272,16 @@ async function renderWarpVPN() {
   }
   const a = data.account;
   state.warpAccount = a;
+  // Синхронизируем параметры скана с активной обфускацией учётной
+  // записи (как в awg-manager: скан берёт Config.AWG с сервера).
+  if (a && a.obfs) {
+    const ob = a.obfs;
+    if (ob.profile) warpScanOpts.profile = ob.profile;
+    warpScanOpts.domain = ob.domain || "";
+    if (ob.jc > 0) warpScanOpts.jc = ob.jc;
+    if (ob.jmin > 0) warpScanOpts.jmin = ob.jmin;
+    if (ob.jmax > 0) warpScanOpts.jmax = ob.jmax;
+  }
   const st = (scanData && scanData.scan) || { hits: [] };
   const o = warpScanOpts;
   loadWarpIfaces();
@@ -5458,8 +5468,9 @@ async function renderWarpVPN() {
     try {
       const q = warpScanOpts;
       const resp = await api("/api/warp/scan", { method: "POST", body: {
-        protocol: q.protocol, profile: q.profile, domain: q.domain,
-        jc: q.jc, jmin: q.jmin, jmax: q.jmax, max_hits: q.limit,
+        // Jc/Jmin/Jmax, профиль и домен сервер берёт из активной
+        // обфускации учётной записи (как awg-manager), не из JS-дефолтов.
+        protocol: q.protocol, max_hits: q.limit,
         ifname: q.iface || "",
         max_rtt_ms: q.maxRtt || 0,
         exclude_colos: q.exclColos,

@@ -202,3 +202,28 @@ func TestScanKeepsSavedObfs(t *testing.T) {
 		t.Errorf("сохранённая обфускация затёрта сканом: %+v", acct.Obfs)
 	}
 }
+
+// Скан WARP по умолчанию берёт Jc/Jmin/Jmax/профиль/домен из активной
+// обфускации учётной записи (как awg-manager), явные поля запроса важнее.
+func TestScanDefaultsFromActiveObfs(t *testing.T) {
+	acct := &Account{Obfs: &AccountObfs{
+		Jc: 6, Jmin: 30, Jmax: 112, Profile: "dns", Domain: "storage.bunnycdn.com",
+	}}
+	p := (ScanParams{}).withAccountDefaults(acct)
+	if p.Protocol != "awg" || p.Jc != 6 || p.Jmin != 30 || p.Jmax != 112 ||
+		p.Profile != "dns" || p.Domain != "storage.bunnycdn.com" {
+		t.Errorf("не взяты параметры активной обфускации: %+v", p)
+	}
+	over := (ScanParams{Profile: "stun", Domain: "x.test", Jc: 3, Jmin: 10, Jmax: 50}).withAccountDefaults(acct)
+	if over.Profile != "stun" || over.Domain != "x.test" || over.Jc != 3 || over.Jmin != 10 || over.Jmax != 50 {
+		t.Errorf("явные поля запроса перекрыты: %+v", over)
+	}
+	wg := (ScanParams{Protocol: "wg"}).withAccountDefaults(acct)
+	if wg.Protocol != "wg" || wg.Jc != 0 || wg.Profile != "" {
+		t.Errorf("WireGuard получил AWG-обфускацию: %+v", wg)
+	}
+	none := (ScanParams{}).withAccountDefaults(&Account{})
+	if none.Jc != 4 || none.Jmin != 40 || none.Jmax != 70 || none.Profile != "quic_initial" {
+		t.Errorf("умолчания без обфускации: %+v", none)
+	}
+}
