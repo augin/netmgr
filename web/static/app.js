@@ -6958,7 +6958,7 @@ function openVpnModal(tun, kind, forceNew) {
 }
 
 // «Управление» → вкладка «Дополнения»: компоненты, которых нет в базовой
-// установке Debian, с установкой прямо из панели.
+// установке Debian, с установкой, проверкой и установкой обновлений.
 async function renderAdminAddons() {
   let data;
   try {
@@ -6969,6 +6969,10 @@ async function renderAdminAddons() {
   }
   const items = data.addons || [];
   const job = data.job;
+  const anyBusy = !!(job && job.running);
+  const checkedAt = data.updates_checked_at ? new Date(data.updates_checked_at) : null;
+  const checkedText = checkedAt && !isNaN(checkedAt.getTime())
+    ? ` · проверка обновлений: ${checkedAt.toLocaleString("ru-RU")}` : "";
 
   $("#view").innerHTML = `
     ${adminTabs()}
@@ -6977,17 +6981,52 @@ async function renderAdminAddons() {
       <div class="panel-head">
         <div>
           <h2>Дополнения</h2>
-          <p>Компоненты, которые использует панель, но которых нет в базовой установке Debian</p>
+          <p>Компоненты, которые использует панель, но которых нет в базовой установке Debian${esc(checkedText)}</p>
+        </div>
+        <div class="row">
+          ${anyBusy && job.action === "check" ? '<span class="badge badge-accent">проверка обновлений…</span>' : ""}
+          <button class="btn btn-sm" id="addons-check" type="button" ${anyBusy ? "disabled" : ""}>Проверить обновления</button>
         </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Компонент</th><th>Статус</th><th>Способ установки</th><th></th></tr></thead>
+          <thead><tr><th>Компонент</th><th>Статус</th><th>Обновление</th><th>Способ установки</th><th></th></tr></thead>
           <tbody>
             ${items.map((it) => {
               const a = it.addon;
               const st = it.status || {};
-              const busy = job && job.running && job.addon_id === a.id;
+              const upd = it.update || {};
+              const busy = anyBusy && job.addon_id === a.id;
+              let updCell = '<span class="muted">—</span>';
+              if (st.installed) {
+                if (upd.error) {
+                  updCell = `<span class="badge badge-err">ошибка проверки</span>
+                    <div class="muted small">${esc(upd.error)}</div>`;
+                } else if (upd.checked && upd.available) {
+                  updCell = `<span class="badge badge-accent">доступно</span>
+                    <div class="muted small mono">${esc(upd.current || "—")} → ${esc(upd.candidate || "—")}</div>`;
+                } else if (upd.checked) {
+                  updCell = '<span class="muted small">актуально</span>';
+                } else {
+                  updCell = '<span class="muted small">не проверено</span>';
+                }
+              }
+              const jobLabel = job && job.action === "remove" ? "удаление…"
+                : job && job.action === "update" ? "обновление…" : "установка…";
+              let actions;
+              if (busy) {
+                actions = `<span class="badge badge-accent">${jobLabel}</span>`;
+              } else if (!st.installed) {
+                actions = `<button class="btn btn-sm btn-primary" data-addon-install="${esc(a.id)}" type="button" ${anyBusy ? "disabled" : ""}>Установить</button>`;
+              } else {
+                const updBtn = upd.checked && upd.available
+                  ? `<button class="btn btn-sm btn-primary" data-addon-update="${esc(a.id)}" type="button" ${anyBusy ? "disabled" : ""}>Обновить</button>`
+                  : "";
+                const rmBtn = a.critical
+                  ? (updBtn ? "" : '<span class="muted small">необходим для работы</span>')
+                  : `<button class="btn btn-sm btn-danger" data-addon-remove="${esc(a.id)}" type="button" ${anyBusy ? "disabled" : ""}>Удалить</button>`;
+                actions = `<div class="row">${updBtn}${rmBtn}</div>`;
+              }
               return `
               <tr>
                 <td>
@@ -7001,18 +7040,9 @@ async function renderAdminAddons() {
                     : '<span class="badge badge-down">не установлен</span>'}
                   ${st.detail ? `<div class="muted small">${esc(st.detail)}</div>` : ""}
                 </td>
+                <td>${updCell}</td>
                 <td>${a.method === "source" ? "из исходников" : "пакет Debian"}</td>
-                <td>
-                  <div class="row">
-                    ${busy
-                      ? '<span class="badge badge-accent">установка…</span>'
-                      : st.installed
-                        ? (a.critical
-                            ? '<span class="muted small">необходим для работы</span>'
-                            : `<button class="btn btn-sm btn-danger" data-addon-remove="${esc(a.id)}" type="button">Удалить</button>`)
-                        : `<button class="btn btn-sm btn-primary" data-addon-install="${esc(a.id)}" type="button">Установить</button>`}
-                  </div>
-                </td>
+                <td>${actions}</td>
               </tr>`;
             }).join("")}
           </tbody>
@@ -7021,6 +7051,17 @@ async function renderAdminAddons() {
     </div>
 
     <div id="addon-job">${addonJobHTML(job)}</div>`;
+
+  const checkBtn = document.getElementById("addons-check");
+  if (checkBtn) checkBtn.addEventListener("click", async () => {
+    try {
+      await api("/api/addons/check-updates", { method: "POST", body: {} });
+      toast("Проверка обновлений запущена");
+      render();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
 
   $$("[data-addon-install]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -7031,6 +7072,23 @@ async function renderAdminAddons() {
           try {
             await api(`/api/addons/${encodeURIComponent(id)}/install`, { method: "POST", body: {} });
             toast("Установка запущена");
+            render();
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        });
+    });
+  });
+
+  $$("[data-addon-update]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-addon-update");
+      confirmDialog("Обновление компонента",
+        "Будет установлена доступная версия компонента из интернета. Продолжить?",
+        async () => {
+          try {
+            await api(`/api/addons/${encodeURIComponent(id)}/update`, { method: "POST", body: {} });
+            toast("Обновление запущено");
             render();
           } catch (err) {
             toast(err.message, "err");
@@ -7063,11 +7121,14 @@ async function renderAdminAddons() {
 // Вывод выполняющейся операции.
 function addonJobHTML(job) {
   if (!job) return "";
+  const labels = { install: "Установка", remove: "Удаление", update: "Обновление", check: "Проверка обновлений" };
+  const actionLabel = labels[job.action] || job.action;
+  const title = job.action === "check" ? actionLabel : `${actionLabel}: ${job.addon_id}`;
   return `
     <div class="panel">
       <div class="panel-head">
         <div>
-          <h2>${job.action === "remove" ? "Удаление" : "Установка"}: ${esc(job.addon_id)}</h2>
+          <h2>${esc(title)}</h2>
           <p>${job.running ? "выполняется…" : (job.error ? "завершилось ошибкой" : "завершено")}</p>
         </div>
         ${job.running ? '<span class="badge badge-accent">подождите</span>' : (job.error ? '<span class="badge badge-err">ошибка</span>' : '<span class="badge badge-up">готово</span>')}

@@ -206,9 +206,11 @@ func amneziaDetail() string {
 // Manager выполняет установки, по одной операции за раз
 // (операции apt не могут идти параллельно).
 type Manager struct {
-	mu      sync.Mutex
-	job     *Job
-	counter int
+	mu        sync.Mutex
+	job       *Job
+	counter   int
+	updates   map[string]UpdateInfo
+	updatesAt time.Time
 }
 
 // Job возвращает текущую операцию (или nil).
@@ -226,6 +228,18 @@ func (m *Manager) Install(id string) (*Job, error) {
 // Remove запускает удаление компонента в фоне.
 func (m *Manager) Remove(id string) (*Job, error) {
 	return m.start(id, "remove")
+}
+
+// Update запускает установку доступного обновления компонента в фоне.
+func (m *Manager) Update(id string) (*Job, error) {
+	addon, ok := Find(id)
+	if !ok {
+		return nil, fmt.Errorf("неизвестный компонент %q", id)
+	}
+	if !Check(addon).Installed {
+		return nil, fmt.Errorf("компонент %s не установлен", addon.Name)
+	}
+	return m.start(id, "update")
 }
 
 func (m *Manager) start(id, action string) (*Job, error) {
@@ -280,6 +294,7 @@ func (m *Manager) run(job *Job, addon Addon) {
 		job.write([]byte("\nОперация завершилась с ошибкой: " + err.Error() + "\n"))
 		return
 	}
+	m.markActionDone(job)
 	job.write([]byte("\nГотово.\n"))
 }
 
@@ -394,6 +409,9 @@ func script(addon Addon, action string) string {
 	prefix := ""
 	if addon.ID == "firc" {
 		prefix = scriptAuginRepo + "\n"
+	}
+	if action == "update" {
+		return "set -x\n" + prefix + apt("update") + "\n" + apt("install -y --only-upgrade --no-install-recommends "+pkgs)
 	}
 	return "set -x\n" + prefix + apt("update") + "\n" + apt("install -y --no-install-recommends "+pkgs)
 }

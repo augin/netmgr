@@ -24,7 +24,8 @@ func addonJobInfo(job *addons.Job) map[string]any {
 	}
 }
 
-// handleAddonsList возвращает список дополнений с состоянием.
+// handleAddonsList возвращает список дополнений с состоянием и
+// последними результатами проверки обновлений.
 func (s *Server) handleAddonsList(w http.ResponseWriter, r *http.Request) {
 	list := addons.List()
 	items := make([]map[string]any, 0, len(list))
@@ -32,12 +33,33 @@ func (s *Server) handleAddonsList(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{
 			"addon":  a,
 			"status": addons.Check(a),
+			"update": s.addons.UpdateInfo(a.ID),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"addons": items,
 		"job":    addonJobInfo(s.addons.Job()),
-	})
+	}
+	if at := s.addons.UpdatesCheckedAt(); !at.IsZero() {
+		resp["updates_checked_at"] = at
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleAddonsCheckUpdates запускает фоновую проверку обновлений.
+func (s *Server) handleAddonsCheckUpdates(w http.ResponseWriter, r *http.Request) {
+	job, err := s.addons.CheckUpdates()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit.Log(s.currentUser(r), auth.ClientIP(r), "addons.check_updates", "проверка обновлений")
+	writeJSON(w, http.StatusOK, map[string]any{"job": addonJobInfo(job)})
+}
+
+// handleAddonUpdate запускает установку обновления компонента.
+func (s *Server) handleAddonUpdate(w http.ResponseWriter, r *http.Request) {
+	s.addonAction(w, r, "update")
 }
 
 // handleAddonInstall запускает установку компонента.
@@ -56,9 +78,12 @@ func (s *Server) addonAction(w http.ResponseWriter, r *http.Request, action stri
 		job *addons.Job
 		err error
 	)
-	if action == "install" {
+	switch action {
+	case "install":
 		job, err = s.addons.Install(id)
-	} else {
+	case "update":
+		job, err = s.addons.Update(id)
+	default:
 		job, err = s.addons.Remove(id)
 	}
 	if err != nil {
